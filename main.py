@@ -12,6 +12,7 @@ from telas.tela_equipamentos import TelaEquipamentos
 from telas.tela_login import JanelaAlterarSenha, JanelaLogin
 from telas.tela_pagamentos import TelaPagamentos
 from telas.tela_vencimentos import TelaVencimentos
+from telas.tela_os import TelaOrdens
 
 COR_ATIVA = "#1f6aa5"
 TEXTO_MENU = ("#1a1a1a", "#DCE4EE")  # (modo claro, modo escuro)
@@ -118,6 +119,7 @@ class Aplicativo(ctk.CTk):
         self.telas = {
             "Vencimentos": TelaVencimentos(self.area),
             "Clientes": TelaClientes(self.area),
+            "Pedidos (OS)": TelaOrdens(self.area),
             "Equipamentos": TelaEquipamentos(self.area),
             "Pagamentos": TelaPagamentos(self.area),
             "Backup": TelaBackup(self.area),

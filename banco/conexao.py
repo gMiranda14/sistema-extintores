@@ -54,6 +54,27 @@ def criar_tabelas():
             valor_unitario REAL NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS ordem_servico (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            cliente_id INTEGER NOT NULL REFERENCES cliente(id),
+            data TEXT NOT NULL,
+            observacao TEXT,
+            criado_em TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS item_os (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            os_id INTEGER NOT NULL REFERENCES ordem_servico(id),
+            equipamento_id INTEGER REFERENCES equipamento(id),
+            tipo_servico TEXT NOT NULL,
+            tipo TEXT NOT NULL,
+            descricao TEXT,
+            capacidade TEXT,
+            numero_serie TEXT,
+            data_ultima_manutencao TEXT,
+            valor_unitario REAL NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS usuario (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             nome_usuario TEXT NOT NULL UNIQUE COLLATE NOCASE,
