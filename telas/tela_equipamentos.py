@@ -288,7 +288,7 @@ class FormularioEquipamento(ctk.CTkFrame):
         for campo in (self.descricao, self.capacidade, self.numero_serie, self.data):
             campo.delete(0, "end")
 
-    def ler(self):
+    def ler(self, ignorar_id=None):
         """Valida e devolve a tupla para o banco, ou None se houver erro."""
         janela = self.winfo_toplevel()
 
@@ -309,12 +309,33 @@ class FormularioEquipamento(ctk.CTkFrame):
             )
             return None
 
+        tipo = TIPOS[self.campo_tipo.get()]
+        serie = self.numero_serie.get().strip()
+        if not serie:
+            messagebox.showwarning(
+                "Atenção",
+                f"Informe o número de série. Cada {tipo} tem um número de série único.",
+                parent=janela,
+            )
+            return None
+        existente = equipamento.buscar_por_serie(tipo, serie, ignorar_id)
+        if existente is not None:
+            _, _, dono, descricao, capacidade = existente
+            cadastrado = " ".join(p for p in (descricao, capacidade) if p)
+            messagebox.showwarning(
+                "Atenção",
+                f"O {tipo} nº {serie} já está cadastrado ({cadastrado}) para {dono}. "
+                "O número de série deve ser único.",
+                parent=janela,
+            )
+            return None
+
         return (
             self.rotulo_para_id[rotulo],
-            TIPOS[self.campo_tipo.get()],
+            tipo,
             self.descricao.get().strip(),
             self.capacidade.get().strip(),
-            self.numero_serie.get().strip(),
+            serie,
             data_iso,
         )
 

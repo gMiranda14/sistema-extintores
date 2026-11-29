@@ -2,7 +2,7 @@ import unicodedata
 from datetime import date
 from tkinter import ttk, messagebox
 import customtkinter as ctk
-from modelos import cliente, ordem_servico
+from modelos import cliente, equipamento, ordem_servico
 from regras import financeiro, validadores, vencimentos
 from telas.tela_equipamentos import SeletorCliente
 
@@ -134,9 +134,10 @@ class JanelaOS(ctk.CTkToplevel):
         self.campo_capacidade.grid(row=1, column=3, sticky="ew", padx=5)
         self.campo_capacidade.bind("<FocusOut>", lambda evento: self._sugerir_valor())
 
-        self._rotulo(linha, "Nº de série", 2, 0)
+        self._rotulo(linha, "Nº de série * (único)", 2, 0)
         self.campo_serie = ctk.CTkEntry(linha)
         self.campo_serie.grid(row=3, column=0, sticky="ew", padx=5)
+        self.campo_serie.bind("<FocusOut>", lambda evento: self._preencher_pela_serie())
 
         self._rotulo(linha, "Última manutenção (vazio = data da OS)", 2, 1)
         self.campo_manutencao = ctk.CTkEntry(linha, placeholder_text="dd/mm/aaaa")
@@ -219,6 +220,30 @@ class JanelaOS(ctk.CTkToplevel):
     def _tipo_servico(self):
         return SERVICOS_POR_TIPO[self.campo_tipo.get()].get(self.campo_servico.get())
 
+
+        # ---------- Equipamento que já existe ----------
+    def _preencher_pela_serie(self):
+        """Em manutenção ou teste, o nº de série de um equipamento do cliente traz os dados dele."""
+        serie = self.campo_serie.get().strip()
+        cliente_id = self._cliente_escolhido()
+        tipo_servico = self._tipo_servico()
+        if not serie or cliente_id is None or tipo_servico is None:
+            return
+        if tipo_servico.startswith("venda"):
+            return
+        existente = equipamento.buscar_por_serie(TIPOS[self.campo_tipo.get()], serie)
+        if existente is None or existente[1] != cliente_id:
+            return
+        _, _, _, descricao, capacidade = existente
+        for campo, texto in ((self.campo_descricao, descricao), (self.campo_capacidade, capacidade)):
+            campo.delete(0, "end")
+            campo.insert(0, texto or "")
+        self._sugerir_valor()
+        if not self.dica.cget("text"):
+            self.dica.configure(
+                text="Equipamento já cadastrado: descrição e capacidade preenchidas."
+            )
+
     # ---------- Valor sugerido pelo histórico do cliente ----------
     def _sugerir_valor(self):
         atual = self.campo_valor.get().strip()
@@ -257,8 +282,19 @@ class JanelaOS(ctk.CTkToplevel):
             self._aviso("Informe a descrição do equipamento, por exemplo pó químico ABC.")
             return
         serie = self.campo_serie.get().strip()
-        if serie and any(i["numero_serie"].lower() == serie.lower() for i in self.itens):
+        tipo = TIPOS[self.campo_tipo.get()]
+        if serie and any(
+            i["tipo"] == tipo and i["numero_serie"].casefold() == serie.casefold()
+            for i in self.itens
+        ):
             self._aviso(f"O número de série {serie} já foi adicionado nesta OS.")
+            return
+        erro = ordem_servico.validar_item(self._cliente_escolhido(), {
+            "tipo_servico": self._tipo_servico(), "tipo": tipo, "descricao": descricao,
+            "capacidade": self.campo_capacidade.get().strip(), "numero_serie": serie,
+        })
+        if erro:
+            self._aviso(erro)
             return
 
         texto_data = self.campo_manutencao.get().strip() or self.campo_data.get().strip()
@@ -277,7 +313,7 @@ class JanelaOS(ctk.CTkToplevel):
 
         self.itens.append({
             "tipo_servico": self._tipo_servico(),
-            "tipo": TIPOS[self.campo_tipo.get()],
+            "tipo": tipo,
             "descricao": descricao,
             "capacidade": self.campo_capacidade.get().strip(),
             "numero_serie": serie,

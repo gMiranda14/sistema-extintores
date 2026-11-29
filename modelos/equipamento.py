@@ -74,3 +74,32 @@ def listar_do_cliente(cliente_id):
             (cliente_id,),
         )
         return cursor.fetchall()
+
+
+def buscar_por_serie(tipo, serie, ignorar_id=None):
+    """Equipamento com este nº de série e este tipo, em qualquer cliente.
+
+    Devolve (id, cliente_id, cliente, descricao, capacidade) ou None. Com 'ignorar_id',
+    desconsidera esse equipamento (para a edição de um equipamento que já existe)."""
+    consulta = """SELECT e.id, e.cliente_id, c.nome, e.descricao, e.capacidade
+                  FROM equipamento e
+                  JOIN cliente c ON c.id = e.cliente_id
+                  WHERE e.tipo = ? AND e.numero_serie = ? COLLATE NOCASE"""
+    parametros = [tipo, serie.strip()]
+    if ignorar_id is not None:
+        consulta += " AND e.id <> ?"
+        parametros.append(ignorar_id)
+    with conectar() as conn:
+        return conn.execute(consulta + " LIMIT 1", parametros).fetchone()
+
+
+def series_duplicadas():
+    """Números de série repetidos no mesmo tipo: (tipo, numero_serie, quantidade)."""
+    with conectar() as conn:
+        return conn.execute(
+            """SELECT tipo, numero_serie, COUNT(*)
+               FROM equipamento
+               WHERE numero_serie IS NOT NULL AND numero_serie <> ''
+               GROUP BY tipo, LOWER(numero_serie)
+               HAVING COUNT(*) > 1"""
+        ).fetchall()

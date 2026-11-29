@@ -84,6 +84,18 @@ def criar_tabelas():
         );
         """)
 
+        # Cada extintor e cada mangueira tem um número de série único (em todos os clientes).
+        # Se já houver repetidos no banco, o índice não é criado: a conferência dos
+        # cadastros continua valendo e os repetidos podem ser corrigidos com calma.
+        try:
+            conn.execute(
+                """CREATE UNIQUE INDEX IF NOT EXISTS ux_equipamento_serie
+                   ON equipamento (tipo, numero_serie COLLATE NOCASE)
+                   WHERE numero_serie IS NOT NULL AND numero_serie <> ''"""
+            )
+        except sqlite3.IntegrityError:
+            pass
+
         # Bancos criados antes desta versão não têm a coluna data_servico
         colunas = [linha[1] for linha in conn.execute("PRAGMA table_info(pagamento)")]
         if "data_servico" not in colunas:
