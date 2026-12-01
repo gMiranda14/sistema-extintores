@@ -96,7 +96,17 @@ def criar_tabelas():
         except sqlite3.IntegrityError:
             pass
 
-        # Bancos criados antes desta versão não têm a coluna data_servico
+                # Bancos criados antes desta versão não têm algumas colunas de pagamento
         colunas = [linha[1] for linha in conn.execute("PRAGMA table_info(pagamento)")]
         if "data_servico" not in colunas:
             conn.execute("ALTER TABLE pagamento ADD COLUMN data_servico TEXT")
+        if "os_id" not in colunas:
+            conn.execute(
+                "ALTER TABLE pagamento ADD COLUMN os_id INTEGER REFERENCES ordem_servico(id)"
+            )
+
+        # Uma OS só pode ficar ligada a um pagamento
+        conn.execute(
+            """CREATE UNIQUE INDEX IF NOT EXISTS ux_pagamento_os
+               ON pagamento (os_id) WHERE os_id IS NOT NULL"""
+        )

@@ -109,22 +109,33 @@ def criar(cliente_id, data_iso, observacao, itens):
 
 
 def excluir(os_id):
-    """Apaga a OS e os itens. Os equipamentos já cadastrados continuam."""
+    """Apaga a OS e os itens. Os equipamentos já cadastrados continuam.
+
+    Levanta ValueError se a OS já tem pagamento."""
     with conectar() as conn:
+        if conn.execute("SELECT 1 FROM pagamento WHERE os_id = ?", (os_id,)).fetchone():
+            raise ValueError(
+                "Esta OS já tem pagamento registrado. "
+                "Exclua o pagamento primeiro, se quiser apagar a OS."
+            )
         conn.execute("DELETE FROM item_os WHERE os_id = ?", (os_id,))
         conn.execute("DELETE FROM ordem_servico WHERE id = ?", (os_id,))
 
 
 def listar():
-    """Devolve (os_id, cliente_id, cliente, data, quantidade de itens, total),
-    do cliente A a Z e, dentro dele, da OS mais nova para a mais antiga."""
+    """Devolve (os_id, cliente_id, cliente, data, quantidade de itens, total,
+    pagamento_id, vencimento do pagamento, data em que foi pago),
+    do cliente A a Z e, dentro dele, da OS mais nova para a mais antiga.
+    Os três últimos campos ficam vazios enquanto a OS não tem pagamento."""
     with conectar() as conn:
         return conn.execute(
             """SELECT o.id, c.id, c.nome, o.data, COUNT(i.id),
-                      COALESCE(SUM(i.valor_unitario), 0)
+                      COALESCE(SUM(i.valor_unitario), 0),
+                      p.id, p.data_vencimento, p.data_pagamento
                FROM ordem_servico o
                JOIN cliente c ON c.id = o.cliente_id
                LEFT JOIN item_os i ON i.os_id = o.id
+               LEFT JOIN pagamento p ON p.os_id = o.id
                GROUP BY o.id
                ORDER BY c.nome COLLATE NOCASE, o.data DESC, o.id DESC"""
         ).fetchall()
@@ -156,3 +167,37 @@ def ultimo_valor(cliente_id, tipo_servico, tipo, descricao, capacidade):
             (cliente_id, tipo_servico, tipo, descricao, capacidade or ""),
         ).fetchone()
         return linha[0] if linha else None
+
+
+def livres_do_cliente(cliente_id):
+    """OS do cliente que ainda não têm pagamento: (os_id, data, quantidade de itens, total)."""
+    with conectar() as conn:
+        return conn.execute(
+            """SELECT o.id, o.data, COUNT(i.id), COALESCE(SUM(i.valor_unitario), 0)
+               FROM ordem_servico o
+               LEFT JOIN item_os i ON i.os_id = o.id
+               WHERE o.cliente_id = ?
+                 AND NOT EXISTS (SELECT 1 FROM pagamento p WHERE p.os_id = o.id)
+               GROUP BY o.id
+               ORDER BY o.data DESC, o.id DESC""",
+            (cliente_id,),
+        ).fetchall()
+
+
+def itens_para_pagamento(os_id):
+    """Devolve (data da OS, itens no formato da janela de pagamento)."""
+    with conectar() as conn:
+        data = conn.execute(
+            "SELECT data FROM ordem_servico WHERE id = ?", (os_id,)
+        ).fetchone()[0]
+        linhas = conn.execute(
+            """SELECT equipamento_id, tipo_servico, valor_unitario
+               FROM item_os WHERE os_id = ? ORDER BY id""",
+            (os_id,),
+        ).fetchall()
+    itens = [
+        {"equipamento_id": equipamento_id, "tipo_servico": tipo_servico,
+         "descricao": "", "quantidade": 1, "valor_unitario": valor}
+        for equipamento_id, tipo_servico, valor in linhas
+    ]
+    return data, itens

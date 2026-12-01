@@ -2,8 +2,9 @@ import unicodedata
 from datetime import date
 from tkinter import ttk, messagebox
 import customtkinter as ctk
-from modelos import cliente, equipamento, pagamento
+from modelos import cliente, equipamento, ordem_servico, pagamento
 from regras import financeiro, validadores, vencimentos
+from telas.seletor_os import SeletorOS
 from telas.tela_equipamentos import SeletorCliente
 
 FORMAS = ["Dinheiro", "PIX", "Boleto", "Cartão de débito", "Cartão de crédito"]
@@ -77,6 +78,7 @@ class JanelaPagamento(ctk.CTkToplevel):
         self.equipamentos = {}
         self.rotulo_do_equipamento = {}
         self.forma_automatica = False
+        self.os_id = None
 
         self.title("Editar pagamento" if id_pagamento else "Novo pagamento")
         self.geometry("920x700")
@@ -137,6 +139,8 @@ class JanelaPagamento(ctk.CTkToplevel):
         self._rotulo(quadro, "Nº da nota fiscal", 2, 3)
         self.campo_nf = ctk.CTkEntry(quadro)
         self.campo_nf.grid(row=3, column=3, sticky="ew", padx=5)
+        self.seletor_os = SeletorOS(quadro, self._importar_os, self._desfazer_os)
+        self.seletor_os.grid(row=4, column=0, columnspan=4, sticky="ew", padx=5, pady=(10, 0))
 
     def _montar_itens(self):
         ctk.CTkLabel(
@@ -238,6 +242,10 @@ class JanelaPagamento(ctk.CTkToplevel):
 
     def _ao_escolher_cliente(self):
         self._recarregar_equipamentos()
+        if self.id_pagamento is None:
+            if self.os_id is not None:
+                self._desfazer_os()
+            self.seletor_os.recarregar(self._cliente_escolhido())
         # Em pagamento novo, sugere a forma que o cliente usou da última vez
         if self.id_pagamento is None and (not self.campo_forma.get() or self.forma_automatica):
             ultima = pagamento.ultima_forma_do_cliente(self._cliente_escolhido())
@@ -247,6 +255,28 @@ class JanelaPagamento(ctk.CTkToplevel):
             elif self.forma_automatica:
                 self.campo_forma.set("")
                 self.forma_automatica = False
+
+
+    def _importar_os(self, os_id):
+        if self.itens and not messagebox.askyesno(
+            "Importar OS",
+            "Os itens que você já adicionou serão substituídos pelos itens da OS. Continuar?",
+            parent=self,
+        ):
+            return
+        data_os, itens = ordem_servico.itens_para_pagamento(os_id)
+        self.itens = itens
+        self.os_id = os_id
+        self.campo_data.delete(0, "end")
+        self.campo_data.insert(0, vencimentos.iso_para_br(data_os))
+        self.seletor_os.mostrar_vinculo(os_id)
+        self._atualizar_itens()
+
+    def _desfazer_os(self):
+        self.os_id = None
+        self.itens = []
+        self.seletor_os.recarregar(self._cliente_escolhido())
+        self._atualizar_itens()
 
     def _cliente_escolhido(self):
         return self.rotulo_para_id.get(self.campo_cliente.get())
@@ -400,6 +430,9 @@ class JanelaPagamento(ctk.CTkToplevel):
         self.campo_venc.insert(0, vencimentos.iso_para_br(vencimento))
         self.campo_pago.insert(0, vencimentos.iso_para_br(pago))
         self.campo_nf.insert(0, nf or "")
+        self.os_id = pagamento.os_do_pagamento(self.id_pagamento)
+        self.seletor_os.somente_leitura(self.os_id)
+
         for equipamento_id, tipo, descricao, quantidade, valor in itens:
             self.itens.append({
                 "equipamento_id": equipamento_id,
@@ -467,9 +500,12 @@ class JanelaPagamento(ctk.CTkToplevel):
         if self.id_pagamento:
             pagamento.atualizar(self.id_pagamento, dados, self.itens)
         else:
-            pagamento.inserir(dados, self.itens)
+            try:
+                pagamento.inserir(dados, self.itens, self.os_id)
+            except ValueError as erro:
+                self._aviso(str(erro))
+                return
         self.ao_concluir()
-        self.destroy()
 
 
 class TelaPagamentos(ctk.CTkFrame):

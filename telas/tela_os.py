@@ -369,9 +369,13 @@ class JanelaOS(ctk.CTkToplevel):
             self._aviso("Adicione pelo menos um equipamento à OS.")
             return
 
-        os_id = ordem_servico.criar(
-            cliente_id, data_iso, self.campo_obs.get().strip() or None, self.itens
-        )
+        try: 
+            os_id = ordem_servico.criar(
+                cliente_id, data_iso, self.campo_obs.get().strip() or None, self.itens
+            )
+        except ValueError as erro:
+            self.aviso(str(erro))
+            return
         self.destroy()
         self.ao_concluir(os_id)
 
@@ -429,15 +433,16 @@ class TelaOrdens(ctk.CTkFrame):
         quadro = ctk.CTkFrame(self)
         quadro.pack(fill="both", expand=True, padx=15, pady=(0, 10))
         colunas = {
-            "data": ("Data", 130, "center"),
-            "itens": ("Itens", 90, "center"),
-            "total": ("Total", 140, "e"),
+            "data": ("Data", 120, "center"),
+            "itens": ("Itens", 80, "center"),
+            "total": ("Total", 130, "e"),
+            "pagamento": ("Pagamento", 140, "center"),
         }
         self.arvore = ttk.Treeview(
             quadro, columns=list(colunas), show="tree headings", selectmode="browse"
         )
         self.arvore.heading("#0", text="Cliente / OS / Equipamento")
-        self.arvore.column("#0", width=460, minwidth=200)
+        self.arvore.column("#0", width=440, minwidth=200)
         for chave, (texto, largura, ancora) in colunas.items():
             self.arvore.heading(chave, text=texto)
             self.arvore.column(chave, width=largura, minwidth=60, anchor=ancora)
@@ -449,6 +454,7 @@ class TelaOrdens(ctk.CTkFrame):
     # ---------- Lista ----------
     def carregar_lista(self):
         busca = _normalizar(self.busca.get().strip())
+        etiquetas = {"Pago": "pago", "Pendente": "pendente", "Atrasado": "atrasado"}
         itens_por_os = {}
         for linha in ordem_servico.todos_os_itens():
             itens_por_os.setdefault(linha[0], []).append(linha)
@@ -457,7 +463,8 @@ class TelaOrdens(ctk.CTkFrame):
             self.arvore.delete(no)
 
         grupos = {}  # cliente_id -> {"nome": ..., "ordens": [...]}
-        for os_id, cliente_id, nome, data, _, total in ordem_servico.listar():
+        for (os_id, cliente_id, nome, data, _, total,
+             pagamento_id, vencimento, pago) in ordem_servico.listar():
             itens = itens_por_os.get(os_id, [])
             if busca:
                 texto = " ".join(
@@ -466,8 +473,11 @@ class TelaOrdens(ctk.CTkFrame):
                 )
                 if busca not in _normalizar(texto):
                     continue
+            situacao = (
+                financeiro.status_pagamento(vencimento, pago) if pagamento_id else "Sem pagamento"
+            )
             grupo = grupos.setdefault(cliente_id, {"nome": nome, "ordens": []})
-            grupo["ordens"].append((os_id, data, itens, round(total, 2)))
+            grupo["ordens"].append((os_id, data, itens, round(total, 2), situacao))
 
         quantidade_os = 0
         total_geral = 0.0
@@ -479,13 +489,20 @@ class TelaOrdens(ctk.CTkFrame):
             no_cliente = self.arvore.insert(
                 "", "end", iid=f"c{cliente_id}", open=True,
                 text=f"{grupo['nome']}  ({len(ordens)} OS)",
-                values=("", sum(len(o[2]) for o in ordens), financeiro.formatar_moeda(total_cliente)),
+                values=(
+                    "", sum(len(o[2]) for o in ordens),
+                    financeiro.formatar_moeda(total_cliente), "",
+                ),
             )
-            for os_id, data, itens, total in ordens:
+            for os_id, data, itens, total, situacao in ordens:
+                etiqueta = etiquetas.get(situacao)
                 no_os = self.arvore.insert(
                     no_cliente, "end", iid=f"o{os_id}", open=False,
-                    text=f"OS {os_id:04d}",
-                    values=(vencimentos.iso_para_br(data), len(itens), financeiro.formatar_moeda(total)),
+                    text=f"OS {os_id:04d}", tags=(etiqueta,) if etiqueta else (),
+                    values=(
+                        vencimentos.iso_para_br(data), len(itens),
+                        financeiro.formatar_moeda(total), situacao,
+                    ),
                 )
                 for (_, tipo_servico, tipo, descricao, capacidade, serie,
                      manutencao, valor) in itens:
@@ -497,7 +514,10 @@ class TelaOrdens(ctk.CTkFrame):
                         texto_item += f" [{serie}]"
                     self.arvore.insert(
                         no_os, "end", text=texto_item,
-                        values=(vencimentos.iso_para_br(manutencao), "", financeiro.formatar_moeda(valor)),
+                        values=(
+                            vencimentos.iso_para_br(manutencao), "",
+                            financeiro.formatar_moeda(valor), "",
+                        ),
                     )
 
         if grupos:
@@ -550,5 +570,9 @@ class TelaOrdens(ctk.CTkFrame):
             "em Equipamentos."
         )
         if messagebox.askyesno("Confirmar", pergunta):
-            ordem_servico.excluir(os_id)
+            try:
+                ordem_servico.excluir(os_id)
+            except ValueError as erro:
+                messagebox.showwarning("Atenção", str(erro))
+                return
             self.carregar_lista()

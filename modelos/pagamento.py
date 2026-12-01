@@ -27,18 +27,27 @@ def _renovar_equipamentos(conn, itens, data_servico):
             )
 
 
-def inserir(dados, itens):
-    # dados = (cliente_id, forma, data_servico, data_vencimento, data_pagamento, numero_nf)
+def inserir(dados, itens, os_id=None):
+    """dados = (cliente_id, forma, data_servico, data_vencimento, data_pagamento, numero_nf).
+
+    Com os_id, o pagamento fica ligado a essa OS. Nesse caso as datas dos equipamentos não
+    são mexidas aqui: quem atualiza é a própria OS. Levanta ValueError se a OS já foi paga."""
     with conectar() as conn:
+        if os_id is not None and conn.execute(
+            "SELECT 1 FROM pagamento WHERE os_id = ?", (os_id,)
+        ).fetchone():
+            raise ValueError("Esta OS já tem um pagamento registrado.")
         cursor = conn.execute(
             """INSERT INTO pagamento
-               (cliente_id, forma, data_servico, data_vencimento, data_pagamento, numero_nf)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            dados,
+               (cliente_id, forma, data_servico, data_vencimento, data_pagamento,
+                numero_nf, os_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            dados + (os_id,),
         )
         id_pagamento = cursor.lastrowid
         _gravar_itens(conn, id_pagamento, itens)
-        _renovar_equipamentos(conn, itens, dados[2])
+        if os_id is None:
+            _renovar_equipamentos(conn, itens, dados[2])
         return id_pagamento
 
 
@@ -53,10 +62,15 @@ def atualizar(id_pagamento, dados, itens):
         )
         conn.execute("DELETE FROM item_pagamento WHERE pagamento_id=?", (id_pagamento,))
         _gravar_itens(conn, id_pagamento, itens)
-        _renovar_equipamentos(conn, itens, dados[2])
+        os_id = conn.execute(
+            "SELECT os_id FROM pagamento WHERE id=?", (id_pagamento,)
+        ).fetchone()[0]
+        if os_id is None:
+            _renovar_equipamentos(conn, itens, dados[2])
 
 
 def excluir(id_pagamento):
+    """Apaga o pagamento e os itens. Se ele veio de uma OS, a OS volta a ficar sem pagamento."""
     with conectar() as conn:
         conn.execute("DELETE FROM item_pagamento WHERE pagamento_id=?", (id_pagamento,))
         conn.execute("DELETE FROM pagamento WHERE id=?", (id_pagamento,))
@@ -97,6 +111,15 @@ def buscar(id_pagamento):
             (id_pagamento,),
         ).fetchall()
         return dados, itens
+
+
+def os_do_pagamento(id_pagamento):
+    """Número da OS de onde o pagamento veio, ou None."""
+    with conectar() as conn:
+        linha = conn.execute(
+            "SELECT os_id FROM pagamento WHERE id=?", (id_pagamento,)
+        ).fetchone()
+        return linha[0] if linha else None
 
 
 def ultima_forma_do_cliente(cliente_id):
