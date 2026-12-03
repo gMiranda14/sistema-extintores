@@ -10,10 +10,7 @@ from telas.tela_equipamentos import SeletorCliente
 FORMAS = ["Dinheiro", "PIX", "Boleto", "Cartão de débito", "Cartão de crédito"]
 SERVICOS = {
     "Manutenção": "manutencao",
-    "Venda de extintor": "venda_extintor",
-    "Venda de mangueira": "venda_mangueira",
     "Teste de mangueira": "teste_mangueira",
-    "Venda de placa": "venda_placa",
 }
 NOMES_SERVICO = {valor: nome for nome, valor in SERVICOS.items()}
 COM_EQUIPAMENTO = {"manutencao", "venda_extintor", "venda_mangueira", "teste_mangueira"}
@@ -315,19 +312,12 @@ class JanelaPagamento(ctk.CTkToplevel):
             self.campo_valor.insert(0, f"{valor:.2f}".replace(".", ","))
 
     def _servico_mudou(self, _valor=None):
-        tipo = SERVICOS.get(self.campo_servico.get())
-        usa_equipamento = tipo in COM_EQUIPAMENTO
-        self.campo_equip.configure(state="readonly" if usa_equipamento else "disabled")
-        if usa_equipamento:
-            self._limpar_equipamento()
-        else:
-            self.campo_equip.set("")
+        self._limpar_equipamento()
+        # cada equipamento tem o seu preço: a quantidade é sempre 1
         self.campo_qtd.configure(state="normal")
         self.campo_qtd.delete(0, "end")
         self.campo_qtd.insert(0, "1")
-        if usa_equipamento:
-            # cada equipamento tem o seu preço: a quantidade é sempre 1
-            self.campo_qtd.configure(state="disabled")
+        self.campo_qtd.configure(state="disabled")
 
     # ---------- Itens ----------
     def _aviso(self, texto):
@@ -338,30 +328,23 @@ class JanelaPagamento(ctk.CTkToplevel):
         if tipo is None:
             self._aviso("Escolha o serviço.")
             return
+        if self._cliente_escolhido() is None:
+            self._aviso("Escolha o cliente antes de adicionar itens.")
+            return
 
-        equipamento_id = None
-        if tipo in COM_EQUIPAMENTO:
-            if self._cliente_escolhido() is None:
-                self._aviso("Escolha o cliente antes de adicionar itens.")
-                return
-            equipamento_id = self.equipamentos.get(self.campo_equip.get())
-            if equipamento_id is None:
-                if not self.equipamentos:
-                    self._aviso(
-                        "Este cliente não tem equipamento cadastrado. "
-                        "Cadastre antes na tela Equipamentos."
-                    )
-                else:
-                    self._aviso("Escolha o equipamento.")
-                return
-            if any(i["equipamento_id"] == equipamento_id and i["tipo_servico"] == tipo
-                   for i in self.itens):
-                self._aviso("Este equipamento já foi adicionado com esse serviço.")
-                return
-
-        descricao = self.campo_desc.get().strip()
-        if tipo == "venda_placa" and not descricao:
-            self._aviso("Descreva a placa vendida.")
+        equipamento_id = self.equipamentos.get(self.campo_equip.get())
+        if equipamento_id is None:
+            if not self.equipamentos:
+                self._aviso(
+                    "Este cliente não tem equipamento cadastrado. "
+                    "Cadastre antes em Pedidos (OS)."
+                )
+            else:
+                self._aviso("Escolha o equipamento.")
+            return
+        if any(i["equipamento_id"] == equipamento_id and i["tipo_servico"] == tipo
+               for i in self.itens):
+            self._aviso("Este equipamento já foi adicionado com esse serviço.")
             return
 
         try:
@@ -380,14 +363,13 @@ class JanelaPagamento(ctk.CTkToplevel):
         self.itens.append({
             "equipamento_id": equipamento_id,
             "tipo_servico": tipo,
-            "descricao": descricao,
+            "descricao": self.campo_desc.get().strip(),
             "quantidade": quantidade,
             "valor_unitario": valor,
         })
         self.campo_desc.delete(0, "end")
         self.campo_valor.delete(0, "end")
-        if tipo in COM_EQUIPAMENTO:
-            self._limpar_equipamento()
+        self._limpar_equipamento()
         self._atualizar_itens()
 
     def _remover_item(self):

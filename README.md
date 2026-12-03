@@ -25,7 +25,7 @@ Painel inicial com o que precisa de atenção:
 - Busca por cliente ou número de série, e escolha do cliente por nome ou documento.
 
 ### Pagamentos
-- Um pagamento por visita, com **itens de preço individual**: manutenção, venda de extintor, venda de mangueira, teste de mangueira e venda de placa.
+- Um pagamento por visita, com **itens de preço individual**: manutenção, teste de mangueira e as vendas que chegam de uma OS importada.
 - Formas: dinheiro, PIX, boleto, cartão de débito e cartão de crédito. Vencimento, data do pagamento e número da nota fiscal (somente registro).
 - Situação deduzida pelas datas: **pago**, **pendente** ou **atrasado** (sem multa e sem juros).
 - Cartões com o valor a receber, o valor em atraso e o recebido no mês. Filtros por situação e por forma de pagamento.
