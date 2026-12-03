@@ -7,12 +7,15 @@ Projeto desenvolvido como estágio, para uso interno por **uma pessoa**, em **um
 ## Funcionalidades
 
 ### Vencimentos
+
 Painel inicial com o que precisa de atenção:
+
 - Três cartões: **vencidos**, **vencem em até 30 dias** e **em dia**.
 - Tabela ordenada do mais atrasado para o menos, com o prazo escrito ("venceu há 67 dias", "vence em 6 dias") e o **telefone do cliente**.
 - Filtro por situação e busca por cliente ou número de série.
 
 ### Clientes
+
 - Pessoa física e jurídica, com seletor **CPF/CNPJ**, máscara automática e **validação dos dígitos verificadores** (aceita também CNPJ alfanumérico).
 - Telefone e e-mail validados e formatados.
 - Busca por nome ou por CPF/CNPJ (com ou sem pontuação).
@@ -20,11 +23,13 @@ Painel inicial com o que precisa de atenção:
 - A **última forma de pagamento** e o **último valor cobrado** aparecem na lista, calculados a partir do pagamento mais recente, sem digitação.
 
 ### Equipamentos
+
 - Extintores e mangueiras ligados a um cliente, com descrição, capacidade, número de série e a data da última manutenção, venda ou teste.
 - O **vencimento é calculado** (data + 12 meses) e a situação aparece em cores.
 - Busca por cliente ou número de série, e escolha do cliente por nome ou documento.
 
 ### Pagamentos
+
 - Um pagamento por visita, com **itens de preço individual**: manutenção, teste de mangueira e as vendas que chegam de uma OS importada.
 - Formas: dinheiro, PIX, boleto, cartão de débito e cartão de crédito. Vencimento, data do pagamento e número da nota fiscal (somente registro).
 - Situação deduzida pelas datas: **pago**, **pendente** ou **atrasado** (sem multa e sem juros).
@@ -33,6 +38,7 @@ Painel inicial com o que precisa de atenção:
 - Sugestão da última forma de pagamento do cliente e do último valor cobrado de cada equipamento.
 
 ### Backup
+
 - Cópia de segurança do banco para uma pasta escolhida, com data e hora no nome.
 - A cópia é **verificada** logo depois de criada e descartada se estiver corrompida.
 - Backup automático ao fechar o programa (no máximo um por dia). Os 30 mais recentes são guardados.
@@ -106,7 +112,7 @@ Um item de pagamento pode não ter equipamento (por exemplo, a venda de uma plac
 
 - **Vencimento** de extintores e mangueiras: data da última manutenção, venda ou teste **+ 12 meses**.
 - **Alerta:** o equipamento aparece em "vence em breve" quando faltam 30 dias ou menos, e em "vencido" depois da data.
-- **Pagamento:** *pago* quando há data de pagamento; *atrasado* quando não foi pago e o vencimento já passou; *pendente* nos demais casos.
+- **Pagamento:** _pago_ quando há data de pagamento; _atrasado_ quando não foi pago e o vencimento já passou; _pendente_ nos demais casos.
 - **Renovação:** salvar um pagamento com manutenção, venda ou teste atualiza a data do equipamento. A data só avança, nunca volta.
 
 ## Dados e segurança
