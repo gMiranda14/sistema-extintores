@@ -123,7 +123,7 @@ class Aplicativo(ctk.CTk):
             "Pedidos (OS)": TelaOrdens(self.area),
             "Equipamentos": TelaEquipamentos(self.area),
             "Pagamentos": TelaPagamentos(self.area),
-            "Relatórios": TelaRelatorios(self.area),
+            "Relatórios": TelaRelatorios(self.area, lambda: self.usuario["nome"]),
             "Backup": TelaBackup(self.area),
         }
         self.botoes = {}

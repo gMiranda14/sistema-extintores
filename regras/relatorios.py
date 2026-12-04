@@ -1,5 +1,5 @@
 import calendar
-import csv
+import unicodedata
 from datetime import date, timedelta
 
 from regras import financeiro
@@ -28,7 +28,7 @@ def resumir_faturamento(pagamentos, hoje=None):
     Devolve (faturado, em_aberto, em_atraso, quantidade_de_atrasados)."""
     faturado = em_aberto = em_atraso = 0.0
     atrasados = 0
-    for _, _, _, vencimento, pago, total in pagamentos:
+    for _, _, _, _, vencimento, pago, total in pagamentos:
         total = round(total, 2)
         faturado += total
         situacao = financeiro.status_pagamento(vencimento, pago, hoje)
@@ -47,27 +47,15 @@ def situacao_da_os(pagamento_id, vencimento, pago, hoje=None):
     return financeiro.status_pagamento(vencimento, pago, hoje)
 
 
-def valor_csv(valor):
-    """Número no formato que o Excel brasileiro entende: 1234,50."""
-    return f"{valor:.2f}".replace(".", ",")
+def normalizar(texto):
+    """Minúsculas e sem acento, para a busca não depender disso."""
+    decomposto = unicodedata.normalize("NFD", str(texto))
+    return "".join(c for c in decomposto if unicodedata.category(c) != "Mn").lower()
 
 
-def _celula_segura(valor):
-    # Texto que começa com = + - @ pode ser lido como fórmula pelo Excel
-    if isinstance(valor, str) and valor[:1] in ("=", "+", "-", "@", "\t", "\r"):
-        return "'" + valor
-    return valor
-
-
-def escrever_csv(caminho, blocos):
-    """Grava um CSV pronto para abrir no Excel (UTF-8 com BOM, separador ponto e vírgula).
-
-    blocos = lista de (título, cabeçalho, linhas); cada bloco é separado por uma linha vazia."""
-    with open(caminho, "w", newline="", encoding="utf-8-sig") as arquivo:
-        escritor = csv.writer(arquivo, delimiter=";")
-        for titulo, cabecalho, linhas in blocos:
-            escritor.writerow([_celula_segura(titulo)])
-            escritor.writerow([_celula_segura(c) for c in cabecalho])
-            for linha in linhas:
-                escritor.writerow([_celula_segura(c) for c in linha])
-            escritor.writerow([])
+def nome_de_arquivo(texto):
+    """Transforma um texto em algo seguro para nome de arquivo."""
+    limpo = "".join(c if c.isalnum() else "-" for c in normalizar(texto))
+    while "--" in limpo:
+        limpo = limpo.replace("--", "-")
+    return limpo.strip("-") or "relatorio"

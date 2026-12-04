@@ -4,16 +4,17 @@ from banco.conexao import conectar
 def pagamentos_do_periodo(inicio_iso, fim_iso):
     """Pagamentos com data de serviço no período.
 
-    Devolve (id, cliente, forma, vencimento, pago_em, total)."""
+    Devolve (id, cliente, forma, data_servico, vencimento, pago_em, total)."""
     with conectar() as conn:
         return conn.execute(
-            """SELECT p.id, c.nome, p.forma, p.data_vencimento, p.data_pagamento,
-                      COALESCE(SUM(i.quantidade * i.valor_unitario), 0)
+            """SELECT p.id, c.nome, p.forma, p.data_servico, p.data_vencimento,
+                      p.data_pagamento, COALESCE(SUM(i.quantidade * i.valor_unitario), 0)
                FROM pagamento p
                JOIN cliente c ON c.id = p.cliente_id
                LEFT JOIN item_pagamento i ON i.pagamento_id = p.id
                WHERE p.data_servico BETWEEN ? AND ?
-               GROUP BY p.id""",
+               GROUP BY p.id
+               ORDER BY p.data_servico, p.id""",
             (inicio_iso, fim_iso),
         ).fetchall()
 
@@ -53,36 +54,29 @@ def faturado_por_servico(inicio_iso, fim_iso):
         ).fetchall()
 
 
-def os_do_periodo(inicio_iso, fim_iso):
-    """OS com data no período.
-
-    Devolve (os_id, cliente, data, quantidade de itens, total,
-    pagamento_id, vencimento do pagamento, data em que foi pago)."""
+def os_sem_pagamento(inicio_iso, fim_iso):
+    """Pedidos (OS) do período que ainda não têm pagamento: (quantidade, total)."""
     with conectar() as conn:
         return conn.execute(
-            """SELECT o.id, c.nome, o.data, COUNT(i.id),
-                      COALESCE(SUM(i.valor_unitario), 0),
-                      p.id, p.data_vencimento, p.data_pagamento
+            """SELECT COUNT(*), COALESCE(SUM(t.total), 0)
                FROM ordem_servico o
-               JOIN cliente c ON c.id = o.cliente_id
-               LEFT JOIN item_os i ON i.os_id = o.id
-               LEFT JOIN pagamento p ON p.os_id = o.id
+               JOIN (SELECT os_id, SUM(valor_unitario) AS total
+                     FROM item_os GROUP BY os_id) t ON t.os_id = o.id
                WHERE o.data BETWEEN ? AND ?
-               GROUP BY o.id
-               ORDER BY o.data DESC, o.id DESC""",
+                 AND NOT EXISTS (SELECT 1 FROM pagamento p WHERE p.os_id = o.id)""",
             (inicio_iso, fim_iso),
-        ).fetchall()
+        ).fetchone()
 
 
 def clientes_atendidos(inicio_iso, fim_iso):
     """Clientes com pelo menos uma OS ou um pagamento no período.
 
-    Devolve (nome, quantidade de OS, quantidade de pagamentos, total faturado)."""
+    Devolve (id, nome, quantidade de OS, quantidade de pagamentos, total faturado)."""
     periodo = (inicio_iso, fim_iso) * 3
     with conectar() as conn:
         return conn.execute(
-            """SELECT nome, qtd_os, qtd_pagamentos, total FROM (
-                   SELECT c.nome AS nome,
+            """SELECT id, nome, qtd_os, qtd_pagamentos, total FROM (
+                   SELECT c.id AS id, c.nome AS nome,
                           (SELECT COUNT(*) FROM ordem_servico o
                            WHERE o.cliente_id = c.id AND o.data BETWEEN ? AND ?) AS qtd_os,
                           (SELECT COUNT(*) FROM pagamento p
@@ -103,3 +97,98 @@ def clientes_atendidos(inicio_iso, fim_iso):
 def total_clientes():
     with conectar() as conn:
         return conn.execute("SELECT COUNT(*) FROM cliente").fetchone()[0]
+
+
+def dados_do_cliente(cliente_id):
+    """Dados cadastrais do cliente, em um dicionário."""
+    with conectar() as conn:
+        linha = conn.execute(
+            "SELECT nome, cpf_cnpj, telefone, endereco, email FROM cliente WHERE id = ?",
+            (cliente_id,),
+        ).fetchone()
+    nome, cpf_cnpj, telefone, endereco, email = linha
+    return {"nome": nome, "cpf_cnpj": cpf_cnpj, "telefone": telefone,
+            "endereco": endereco, "email": email}
+
+
+def ordens_do_cliente(cliente_id, inicio_iso, fim_iso):
+    """OS do cliente no período, da mais antiga para a mais nova, cada uma com seus itens.
+
+    Cada item = (tipo_servico, tipo, descricao, capacidade, numero_serie,
+    data_ultima_manutencao, valor_unitario)."""
+    with conectar() as conn:
+        ordens = conn.execute(
+            """SELECT o.id, o.data, o.observacao, p.id, p.data_vencimento, p.data_pagamento
+               FROM ordem_servico o
+               LEFT JOIN pagamento p ON p.os_id = o.id
+               WHERE o.cliente_id = ? AND o.data BETWEEN ? AND ?
+               ORDER BY o.data, o.id""",
+            (cliente_id, inicio_iso, fim_iso),
+        ).fetchall()
+        resultado = []
+        for os_id, data, observacao, pagamento_id, vencimento, pago in ordens:
+            itens = conn.execute(
+                """SELECT tipo_servico, tipo, descricao, capacidade, numero_serie,
+                          data_ultima_manutencao, valor_unitario
+                   FROM item_os WHERE os_id = ? ORDER BY id""",
+                (os_id,),
+            ).fetchall()
+            resultado.append({
+                "id": os_id, "data": data, "observacao": observacao,
+                "pagamento_id": pagamento_id, "vencimento": vencimento, "pago": pago,
+                "itens": itens,
+            })
+        return resultado
+
+
+def equipamentos():
+    """Todos os equipamentos: (id, cliente_id, cliente, telefone, tipo, descricao,
+    capacidade, numero_serie, data_referencia)."""
+    with conectar() as conn:
+        return conn.execute(
+            """SELECT e.id, e.cliente_id, c.nome, c.telefone, e.tipo, e.descricao,
+                      e.capacidade, e.numero_serie, e.data_referencia
+               FROM equipamento e
+               JOIN cliente c ON c.id = e.cliente_id
+               ORDER BY c.nome COLLATE NOCASE, e.tipo, e.numero_serie"""
+        ).fetchall()
+
+
+def dados_do_equipamento(equipamento_id):
+    with conectar() as conn:
+        linha = conn.execute(
+            """SELECT cliente_id, tipo, descricao, capacidade, numero_serie, data_referencia
+               FROM equipamento WHERE id = ?""",
+            (equipamento_id,),
+        ).fetchone()
+    cliente_id, tipo, descricao, capacidade, numero_serie, referencia = linha
+    return {"cliente_id": cliente_id, "tipo": tipo, "descricao": descricao,
+            "capacidade": capacidade, "numero_serie": numero_serie, "referencia_iso": referencia}
+
+
+def historico_do_equipamento(equipamento_id):
+    """Serviços já feitos no equipamento, do mais antigo para o mais novo.
+
+    Junta os itens das OS e os itens de pagamentos feitos sem OS (as OS pagas não contam
+    duas vezes). Devolve (data, origem, tipo_servico, valor, pagamento_id, vencimento, pago_em)."""
+    with conectar() as conn:
+        return conn.execute(
+            """SELECT * FROM (
+                   SELECT o.data AS data, 'OS nº ' || printf('%04d', o.id) AS origem,
+                          i.tipo_servico AS tipo_servico, i.valor_unitario AS valor,
+                          p.id AS pagamento_id, p.data_vencimento AS vencimento,
+                          p.data_pagamento AS pago
+                   FROM item_os i
+                   JOIN ordem_servico o ON o.id = i.os_id
+                   LEFT JOIN pagamento p ON p.os_id = o.id
+                   WHERE i.equipamento_id = ?
+                   UNION ALL
+                   SELECT p.data_servico, 'Pagamento nº ' || printf('%04d', p.id),
+                          ip.tipo_servico, ip.quantidade * ip.valor_unitario,
+                          p.id, p.data_vencimento, p.data_pagamento
+                   FROM item_pagamento ip
+                   JOIN pagamento p ON p.id = ip.pagamento_id
+                   WHERE ip.equipamento_id = ? AND p.os_id IS NULL
+               ) ORDER BY data, origem""",
+            (equipamento_id, equipamento_id),
+        ).fetchall()

@@ -1,26 +1,28 @@
-from datetime import date
-from tkinter import filedialog, messagebox, ttk
+import os
+from datetime import date, datetime
+from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
-from modelos import equipamento, relatorio
-from regras import financeiro, relatorios, validadores, vencimentos
+from modelos import relatorio
+from regras import documentos, financeiro, preferencias, relatorios, validadores, vencimentos
 
-# Cores dos números (versão para fundo escuro; o estilo troca por um par claro/escuro)
-COR_NEUTRA = "#6fb1ff"
-COR_PAGO = "#6bcb77"
-COR_BREVE = "#ffb347"
-COR_VENCIDO = "#ff6b6b"
-COR_TEXTO = ("#1a1a1a", "#ffffff")  # (modo claro, modo escuro)
-
-NOMES_SERVICO = {
-    "manutencao": "Manutenção",
-    "teste_mangueira": "Teste de mangueira",
-    "venda_extintor": "Venda de extintor",
-    "venda_mangueira": "Venda de mangueira",
+# Cores de situação: (modo claro, modo escuro)
+COR_VENCIDO = ("#c0392b", "#ff6b6b")
+COR_BREVE = ("#b35c00", "#ffb347")
+COR_PAGO = ("#2e7d4f", "#6bcb77")
+COR_CABECALHO = ("#6b7280", "#9ca3af")
+COR_LINHA = ("#d9dde3", "#3a3f45")
+COR_SITUACAO = {
+    "Vencido": COR_VENCIDO, "Atrasado": COR_VENCIDO,
+    "Vence em breve": COR_BREVE, "Pendente": COR_BREVE,
+    "Em dia": COR_PAGO, "Pago": COR_PAGO,
 }
-NOMES_TIPO = {"extintor": "Extintor", "mangueira": "Mangueira"}
+
+TIPOS = ["Clientes", "Faturamento", "Vencimentos", "Equipamentos"]
 PERIODOS = ["Este mês", "Mês anterior", "Este ano", "Personalizado"]
-ABAS = ("Faturamento", "Clientes ativos", "Pedidos (OS)", "Vencimentos")
+POR_PAGINA = ["10", "25", "50", "100"]
+# Tipos de relatório que têm PDF e visualização por linha
+COM_ACOES = {"Clientes", "Equipamentos"}
 
 
 def _ligar_mascara_data(entrada):
@@ -35,42 +37,100 @@ def _ligar_mascara_data(entrada):
     entrada.bind("<KeyRelease>", mascarar)
 
 
-def _texto_equipamento(tipo, descricao, capacidade):
-    partes = [p for p in (descricao, capacidade) if p]
-    texto = NOMES_TIPO.get(tipo, tipo)
-    if partes:
-        texto += " - " + " ".join(partes)
-    return texto
-
-
-class TelaRelatorios(ctk.CTkFrame):
-    """Relatórios do período: faturamento, clientes ativos, pedidos (OS) e vencimentos."""
+class JanelaConfiguracao(ctk.CTkToplevel):
+    """Dados da empresa que aparecem no alto de todos os PDFs."""
 
     def __init__(self, master):
         super().__init__(master)
-        self.blocos = {}
+        self.title("Configurar relatório")
+        self.geometry("460x420")
+        self.resizable(False, False)
+        self.transient(master.winfo_toplevel())
+        ctk.CTkLabel(self, text="Dados da empresa nos relatórios", font=("Arial", 16, "bold")).pack(
+            anchor="w", padx=25, pady=(22, 0)
+        )
+        ctk.CTkLabel(
+            self, text="Aparecem no alto do PDF. Ficam só neste computador.",
+            text_color="gray", anchor="w",
+        ).pack(anchor="w", padx=25)
+        dados = preferencias.obter("empresa", {}) or {}
+        self.campos = {}
+        for chave, rotulo in (("nome", "Nome da empresa"), ("cnpj", "CNPJ"),
+                              ("telefone", "Telefone"), ("endereco", "Endereço")):
+            ctk.CTkLabel(self, text=rotulo, anchor="w").pack(fill="x", padx=25, pady=(10, 0))
+            campo = ctk.CTkEntry(self)
+            campo.pack(fill="x", padx=25)
+            campo.insert(0, dados.get(chave, ""))
+            self.campos[chave] = campo
+        botoes = ctk.CTkFrame(self, fg_color="transparent")
+        botoes.pack(fill="x", padx=25, pady=22)
+        ctk.CTkButton(botoes, text="Salvar", command=self._salvar).pack(side="left", padx=(0, 10))
+        ctk.CTkButton(botoes, text="Cancelar", fg_color="gray", command=self.destroy).pack(side="left")
+        self.after(150, self._focar)
+
+    def _focar(self):
+        if self.winfo_exists():
+            self.lift()
+            self.grab_set()
+            self.campos["nome"].focus_set()
+
+    def _salvar(self):
+        preferencias.definir("empresa", {c: e.get().strip() for c, e in self.campos.items()})
+        self.destroy()
+
+
+class JanelaVisualizacao(ctk.CTkToplevel):
+    """Mostra o relatório na tela, com o mesmo conteúdo do PDF."""
+
+    def __init__(self, master, titulo, texto, ao_gerar_pdf):
+        super().__init__(master)
+        self.title(titulo)
+        self.geometry("980x700")
+        self.transient(master.winfo_toplevel())
+        caixa = ctk.CTkTextbox(self, font=("Consolas", 12), wrap="none")
+        caixa.pack(fill="both", expand=True, padx=15, pady=(15, 0))
+        caixa.insert("1.0", texto)
+        caixa.configure(state="disabled")
+        botoes = ctk.CTkFrame(self, fg_color="transparent")
+        botoes.pack(fill="x", padx=15, pady=12)
+        ctk.CTkButton(botoes, text="Gerar PDF", command=ao_gerar_pdf).pack(side="left", padx=(0, 10))
+        ctk.CTkButton(botoes, text="Fechar", fg_color="gray", command=self.destroy).pack(side="left")
+        self.after(150, lambda: self.winfo_exists() and self.lift())
+
+
+class TelaRelatorios(ctk.CTkFrame):
+    """Relatórios em lista: escolha o tipo, busque e gere o PDF da lista ou de uma linha."""
+
+    def __init__(self, master, obter_usuario=lambda: "sistema"):
+        super().__init__(master)
+        self.obter_usuario = obter_usuario
+        self.colunas = []
+        self.linhas = []
+        self.filtradas = []
+        self.extras = {}
         self.periodo = None
+        self.pagina = 0
         self._montar_cabecalho()
-        self._montar_abas()
+        self._montar_filtros()
+        self._montar_lista()
+        self._montar_rodape()
         self._escolher_periodo("Este mês")
 
     def atualizar(self):
-        """Chamada pelo menu sempre que a tela é aberta: refaz o relatório do período."""
-        self._gerar(silencioso=True)
+        """Chamada pelo menu sempre que a tela é aberta."""
+        self._carregar(silencioso=True)
 
-    # ---------- Cabeçalho e período ----------
+    # ---------- Montagem ----------
     def _montar_cabecalho(self):
-        ctk.CTkLabel(self, text="Relatórios", font=("Arial", 20, "bold")).pack(
-            anchor="w", padx=15, pady=(15, 5)
-        )
+        topo = ctk.CTkFrame(self, fg_color="transparent")
+        topo.pack(fill="x", padx=15, pady=(15, 5))
+        ctk.CTkLabel(topo, text="Relatórios", font=("Arial", 20, "bold")).pack(side="left")
+        ctk.CTkButton(topo, text="Configurar relatório", command=self._configurar).pack(side="right")
+
         barra = ctk.CTkFrame(self, fg_color="transparent")
         barra.pack(fill="x", padx=15, pady=(0, 5))
-
-        self.seletor = ctk.CTkSegmentedButton(
-            barra, values=PERIODOS, command=self._escolher_periodo
-        )
+        self.seletor = ctk.CTkSegmentedButton(barra, values=PERIODOS, command=self._escolher_periodo)
         self.seletor.pack(side="left")
-
         ctk.CTkLabel(barra, text="De").pack(side="left", padx=(15, 4))
         self.campo_de = ctk.CTkEntry(barra, width=105, placeholder_text="dd/mm/aaaa")
         self.campo_de.pack(side="left")
@@ -79,18 +139,51 @@ class TelaRelatorios(ctk.CTkFrame):
         self.campo_ate = ctk.CTkEntry(barra, width=105, placeholder_text="dd/mm/aaaa")
         self.campo_ate.pack(side="left")
         _ligar_mascara_data(self.campo_ate)
+        ctk.CTkButton(barra, text="Gerar", width=80, command=self._carregar).pack(side="left", padx=(10, 0))
 
-        ctk.CTkButton(barra, text="Gerar", width=80, command=self._gerar).pack(
-            side="left", padx=(10, 0)
+    def _montar_filtros(self):
+        quadro = ctk.CTkFrame(self)
+        quadro.pack(fill="x", padx=15, pady=(8, 5))
+        self.tipo = ctk.CTkComboBox(quadro, values=TIPOS, state="readonly", width=170,
+                                    command=lambda valor: self._carregar())
+        self.tipo.set("Clientes")
+        self.tipo.pack(side="left", padx=12, pady=12)
+        self.busca = ctk.CTkEntry(quadro, placeholder_text="Buscar...")
+        self.busca.pack(side="left", fill="x", expand=True, padx=(0, 10))
+        self.busca.bind("<Return>", lambda evento: self._filtrar())
+        ctk.CTkButton(quadro, text="Buscar", width=90, command=self._filtrar).pack(side="left", padx=(0, 10))
+        ctk.CTkLabel(quadro, text="Exibição:").pack(side="left", padx=(10, 4))
+        self.por_pagina = ctk.CTkComboBox(quadro, values=POR_PAGINA, state="readonly", width=75,
+                                          command=lambda valor: self._filtrar(manter_busca=True))
+        self.por_pagina.set("25")
+        self.por_pagina.pack(side="left", padx=(0, 10))
+        ctk.CTkButton(quadro, text="PDF da lista", width=110, command=self._pdf_da_lista).pack(
+            side="left", padx=(0, 12)
         )
-        ctk.CTkButton(
-            barra, text="Exportar CSV", width=120, fg_color="gray", command=self._exportar
-        ).pack(side="right")
+        self.resumo = ctk.CTkLabel(self, text="", text_color="gray", anchor="w")
+        self.resumo.pack(fill="x", padx=20, pady=(0, 2))
 
+    def _montar_lista(self):
+        self.area = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        self.area.pack(fill="both", expand=True, padx=15, pady=(0, 5))
+
+    def _montar_rodape(self):
+        rodape = ctk.CTkFrame(self, fg_color="transparent")
+        rodape.pack(fill="x", padx=15, pady=(0, 12))
+        self.botao_anterior = ctk.CTkButton(rodape, text="Anterior", width=90, fg_color="gray",
+                                            command=lambda: self._mudar_pagina(-1))
+        self.botao_anterior.pack(side="left")
+        self.indicador = ctk.CTkLabel(rodape, text="", text_color="gray")
+        self.indicador.pack(side="left", padx=15)
+        self.botao_proxima = ctk.CTkButton(rodape, text="Próxima", width=90, fg_color="gray",
+                                           command=lambda: self._mudar_pagina(1))
+        self.botao_proxima.pack(side="left")
+
+    # ---------- Período ----------
     def _escolher_periodo(self, nome):
         self.seletor.set(nome)
         if nome == "Personalizado":
-            return  # você digita as datas e clica em Gerar
+            return
         if nome == "Este mês":
             inicio, fim = relatorios.periodo_este_mes()
         elif nome == "Mês anterior":
@@ -100,285 +193,279 @@ class TelaRelatorios(ctk.CTkFrame):
         for campo, data in ((self.campo_de, inicio), (self.campo_ate, fim)):
             campo.delete(0, "end")
             campo.insert(0, data.strftime("%d/%m/%Y"))
-        self._gerar()
+        self._carregar()
 
     def _ler_periodo(self, silencioso=False):
         inicio = vencimentos.br_para_iso(self.campo_de.get().strip())
         fim = vencimentos.br_para_iso(self.campo_ate.get().strip())
         if inicio is None or fim is None:
             if not silencioso:
-                messagebox.showwarning(
-                    "Atenção", "Informe as duas datas do período no formato dd/mm/aaaa."
-                )
+                messagebox.showwarning("Atenção", "Informe as duas datas do período no formato dd/mm/aaaa.")
             return None
         if fim < inicio:
             if not silencioso:
-                messagebox.showwarning(
-                    "Atenção", "A data final não pode ser anterior à data inicial."
-                )
+                messagebox.showwarning("Atenção", "A data final não pode ser anterior à data inicial.")
             return None
         return inicio, fim
 
-    # ---------- Montagem das abas ----------
-    def _montar_abas(self):
-        self.abas = ctk.CTkTabview(self)
-        self.abas.pack(fill="both", expand=True, padx=15, pady=(5, 15))
-        for nome in ABAS:
-            self.abas.add(nome)
-
-        # Faturamento
-        aba = self.abas.tab("Faturamento")
-        self.cartoes_fat = self._cartoes(aba, [
-            ("Faturado no período", COR_NEUTRA),
-            ("Recebido no período", COR_PAGO),
-            ("Em aberto", COR_BREVE),
-            ("Pedidos (OS) sem pagamento", COR_TEXTO),
-        ])
-        lado_a_lado = ctk.CTkFrame(aba, fg_color="transparent")
-        lado_a_lado.pack(fill="both", expand=True, pady=(10, 0))
-        lado_a_lado.columnconfigure((0, 1), weight=1, uniform="metade")
-        lado_a_lado.rowconfigure(1, weight=1)
-        ctk.CTkLabel(lado_a_lado, text="Recebido por forma de pagamento",
-                     font=("Arial", 14, "bold")).grid(row=0, column=0, sticky="w", padx=(0, 8))
-        ctk.CTkLabel(lado_a_lado, text="Faturado por serviço",
-                     font=("Arial", 14, "bold")).grid(row=0, column=1, sticky="w", padx=(8, 0))
-        self.tabela_forma = self._tabela(lado_a_lado, {
-            "forma": ("Forma", 150, "w"), "qtd": ("Qtd", 60, "center"), "total": ("Total", 110, "e"),
-        }, linha=1, coluna=0, margem=(0, 8))
-        self.tabela_servico = self._tabela(lado_a_lado, {
-            "servico": ("Serviço", 170, "w"), "itens": ("Itens", 60, "center"), "total": ("Total", 110, "e"),
-        }, linha=1, coluna=1, margem=(8, 0))
-
-        # Clientes ativos
-        aba = self.abas.tab("Clientes ativos")
-        self.cartoes_cli = self._cartoes(aba, [
-            ("Clientes ativos no período", COR_NEUTRA),
-            ("Clientes cadastrados", COR_TEXTO),
-        ])
-        self.tabela_clientes = self._tabela(aba, {
-            "cliente": ("Cliente", 340, "w"), "os": ("Pedidos (OS)", 110, "center"),
-            "pagamentos": ("Pagamentos", 110, "center"), "total": ("Total faturado", 140, "e"),
-        })
-
-        # Pedidos (OS)
-        aba = self.abas.tab("Pedidos (OS)")
-        self.cartoes_os = self._cartoes(aba, [
-            ("Pedidos (OS) no período", COR_NEUTRA),
-            ("Sem pagamento", COR_BREVE),
-            ("Com pagamento", COR_PAGO),
-        ])
-        self.tabela_os = self._tabela(aba, {
-            "os": ("OS", 80, "center"), "cliente": ("Cliente", 280, "w"),
-            "data": ("Data", 100, "center"), "itens": ("Itens", 60, "center"),
-            "total": ("Total", 120, "e"), "pagamento": ("Pagamento", 130, "center"),
-        })
-
-        # Vencimentos
-        aba = self.abas.tab("Vencimentos")
-        self.cartoes_venc = self._cartoes(aba, [
-            ("Vencem no período", COR_NEUTRA),
-            ("Já vencidos", COR_VENCIDO),
-        ])
-        self.tabela_venc = self._tabela(aba, {
-            "cliente": ("Cliente", 230, "w"), "telefone": ("Telefone", 130, "w"),
-            "equipamento": ("Equipamento", 250, "w"), "serie": ("Nº de série", 110, "w"),
-            "vencimento": ("Vencimento", 100, "center"), "situacao": ("Situação", 120, "center"),
-        })
-
-    def _cartoes(self, pai, definicoes):
-        """Uma fileira de cartões. Devolve [(rótulo do valor, rótulo do detalhe), ...]."""
-        fileira = ctk.CTkFrame(pai, fg_color="transparent")
-        fileira.pack(fill="x", pady=(5, 0))
-        rotulos = []
-        for coluna, (titulo, cor) in enumerate(definicoes):
-            fileira.columnconfigure(coluna, weight=1, uniform="cartao")
-            cartao = ctk.CTkFrame(fileira)
-            cartao.grid(row=0, column=coluna, sticky="ew", padx=5)
-            valor = ctk.CTkLabel(cartao, text="-", font=("Arial", 24, "bold"), text_color=cor)
-            valor.pack(pady=(10, 0))
-            ctk.CTkLabel(cartao, text=titulo).pack()
-            detalhe = ctk.CTkLabel(cartao, text="", text_color="gray")
-            detalhe.pack(pady=(0, 10))
-            rotulos.append((valor, detalhe))
-        return rotulos
-
-    def _tabela(self, pai, colunas, linha=None, coluna=0, margem=(0, 0)):
-        quadro = ctk.CTkFrame(pai)
-        if linha is None:
-            quadro.pack(fill="both", expand=True, pady=(10, 0))
-        else:
-            quadro.grid(row=linha, column=coluna, sticky="nsew", padx=margem, pady=(5, 0))
-        tabela = ttk.Treeview(quadro, columns=list(colunas), show="headings", selectmode="browse")
-        for chave, (texto, largura, ancora) in colunas.items():
-            tabela.heading(chave, text=texto)
-            tabela.column(chave, width=largura, minwidth=40, anchor=ancora)
-        barra = ttk.Scrollbar(quadro, orient="vertical", command=tabela.yview)
-        tabela.configure(yscrollcommand=barra.set)
-        tabela.pack(side="left", fill="both", expand=True)
-        barra.pack(side="right", fill="y")
-        return tabela
-
-    @staticmethod
-    def _preencher_tabela(tabela, linhas, etiquetas=None):
-        for no in tabela.get_children():
-            tabela.delete(no)
-        for posicao, linha in enumerate(linhas):
-            tags = (etiquetas[posicao],) if etiquetas and etiquetas[posicao] else ()
-            tabela.insert("", "end", values=linha, tags=tags)
-
-    # ---------- Geração ----------
-    def _gerar(self, silencioso=False):
+    # ---------- Carga dos dados ----------
+    def _carregar(self, silencioso=False):
         periodo = self._ler_periodo(silencioso)
         if periodo is None:
             return
         self.periodo = periodo
-        inicio, fim = periodo
-        moeda = financeiro.formatar_moeda
-        cabecalho_periodo = (
-            "Período", ["De", "Até"],
-            [[vencimentos.iso_para_br(inicio), vencimentos.iso_para_br(fim)]],
-        )
-        self._faturamento(inicio, fim, moeda, cabecalho_periodo)
-        self._clientes(inicio, fim, moeda, cabecalho_periodo)
-        self._pedidos(inicio, fim, moeda, cabecalho_periodo)
-        self._vencimentos(inicio, fim, cabecalho_periodo)
+        tipo = self.tipo.get()
+        carregar = {"Clientes": self._dados_clientes, "Faturamento": self._dados_faturamento,
+                    "Vencimentos": self._dados_vencimentos, "Equipamentos": self._dados_equipamentos}[tipo]
+        self.colunas, self.linhas, self.resumo_base, self.extras = carregar(*periodo)
+        self.pagina = 0
+        self._filtrar()
 
-    def _faturamento(self, inicio, fim, moeda, cabecalho_periodo):
+    def _dados_clientes(self, inicio, fim):
+        ativos = relatorio.clientes_atendidos(inicio, fim)
+        colunas = [("Cliente", 4, "w"), ("Pedidos (OS)", 2, "center"),
+                   ("Pagamentos", 2, "center"), ("Total faturado", 2, "e")]
+        linhas = [
+            {"id": cid, "celulas": [nome, qos, qpag, documentos.moeda(total)], "cores": {}}
+            for cid, nome, qos, qpag, total in ativos
+        ]
+        total = round(sum(a[4] for a in ativos), 2)
+        resumo = (f"{len(ativos)} cliente(s) ativo(s) de {relatorio.total_clientes()} cadastrados "
+                  f"(com pedido ou pagamento no período)  ·  faturado: {documentos.moeda(total)}")
+        extras = {"resumos": [f"Clientes ativos: {len(ativos)}", f"Total faturado: {documentos.moeda(total)}"],
+                  "tabelas": []}
+        return colunas, linhas, resumo, extras
+
+    def _dados_faturamento(self, inicio, fim):
         pagamentos = relatorio.pagamentos_do_periodo(inicio, fim)
         faturado, em_aberto, em_atraso, atrasados = relatorios.resumir_faturamento(pagamentos)
         por_forma = relatorio.recebido_por_forma(inicio, fim)
-        recebido = round(sum(linha[2] for linha in por_forma), 2)
-        recebimentos = sum(linha[1] for linha in por_forma)
+        recebido = round(sum(l[2] for l in por_forma), 2)
         por_servico = relatorio.faturado_por_servico(inicio, fim)
-        sem_pagamento = [o for o in relatorio.os_do_periodo(inicio, fim) if not o[5]]
-        total_sem_pagamento = round(sum(o[4] for o in sem_pagamento), 2)
+        sem_pagamento, total_sem_pagamento = relatorio.os_sem_pagamento(inicio, fim)
+        colunas = [("Cliente", 4, "w"), ("Forma", 2, "w"), ("Serviço em", 2, "center"),
+                   ("Vencimento", 2, "center"), ("Pago em", 2, "center"),
+                   ("Situação", 2, "center"), ("Total", 2, "e")]
+        linhas = []
+        for pid, nome, forma, data_servico, venc, pago, total in pagamentos:
+            situacao = financeiro.status_pagamento(venc, pago)
+            linhas.append({"id": pid, "cores": {5: COR_SITUACAO[situacao]}, "celulas": [
+                nome, forma or "-", vencimentos.iso_para_br(data_servico), vencimentos.iso_para_br(venc) or "-",
+                vencimentos.iso_para_br(pago) or "-", situacao, documentos.moeda(total)]})
+        moeda = documentos.moeda
+        resumo = (f"Faturado: {moeda(faturado)}  ·  Recebido: {moeda(recebido)}  ·  "
+                  f"Em aberto: {moeda(em_aberto)} ({atrasados} em atraso)  ·  "
+                  f"OS sem pagamento: {moeda(total_sem_pagamento)} ({sem_pagamento})")
+        extras = {
+            "resumos": [f"Faturado no período: {moeda(faturado)}", f"Recebido no período: {moeda(recebido)}",
+                        f"Em aberto: {moeda(em_aberto)} (em atraso: {moeda(em_atraso)})",
+                        f"Pedidos (OS) sem pagamento: {moeda(total_sem_pagamento)} ({sem_pagamento} OS)"],
+            "tabelas": [
+                ("Recebido por forma de pagamento", ["Forma", "Pagamentos", "Total"],
+                 [[forma or "Sem forma", qtd, moeda(total)] for forma, qtd, total in por_forma],
+                 [4, 2, 2.5], ["e", "c", "d"]),
+                ("Faturado por serviço", ["Serviço", "Itens", "Total"],
+                 [[documentos.nome_servico(t), itens, moeda(total)] for t, itens, total in por_servico],
+                 [4, 2, 2.5], ["e", "c", "d"]),
+            ],
+        }
+        return colunas, linhas, resumo, extras
 
-        (v1, d1), (v2, d2), (v3, d3), (v4, d4) = self.cartoes_fat
-        v1.configure(text=moeda(faturado))
-        d1.configure(text=f"{len(pagamentos)} pagamento(s) com serviço no período")
-        v2.configure(text=moeda(recebido))
-        d2.configure(text=f"{recebimentos} pagamento(s) recebido(s) no período")
-        v3.configure(text=moeda(em_aberto))
-        d3.configure(text=f"{atrasados} em atraso: {moeda(em_atraso)}")
-        v4.configure(text=moeda(total_sem_pagamento))
-        d4.configure(text=f"{len(sem_pagamento)} OS, veja a aba Pedidos (OS)")
-
-        linhas_forma = [(forma or "Sem forma", qtd, moeda(total)) for forma, qtd, total in por_forma]
-        linhas_servico = [
-            (NOMES_SERVICO.get(tipo, tipo), itens, moeda(total))
-            for tipo, itens, total in por_servico
-        ]
-        self._preencher_tabela(self.tabela_forma, linhas_forma)
-        self._preencher_tabela(self.tabela_servico, linhas_servico)
-        self.blocos["Faturamento"] = [
-            cabecalho_periodo,
-            ("Resumo", ["Indicador", "Valor"], [
-                ["Faturado no período", relatorios.valor_csv(faturado)],
-                ["Recebido no período", relatorios.valor_csv(recebido)],
-                ["Em aberto", relatorios.valor_csv(em_aberto)],
-                ["Em atraso", relatorios.valor_csv(em_atraso)],
-                ["Pedidos (OS) sem pagamento", relatorios.valor_csv(total_sem_pagamento)],
-            ]),
-            ("Recebido por forma de pagamento", ["Forma", "Pagamentos", "Total"],
-             [[forma or "Sem forma", qtd, relatorios.valor_csv(total)] for forma, qtd, total in por_forma]),
-            ("Faturado por serviço", ["Serviço", "Itens", "Total"],
-             [[NOMES_SERVICO.get(tipo, tipo), itens, relatorios.valor_csv(total)]
-              for tipo, itens, total in por_servico]),
-        ]
-
-    def _clientes(self, inicio, fim, moeda, cabecalho_periodo):
-        ativos = relatorio.clientes_atendidos(inicio, fim)
-        (v1, d1), (v2, d2) = self.cartoes_cli
-        v1.configure(text=str(len(ativos)))
-        d1.configure(text="com pedido (OS) ou pagamento no período")
-        v2.configure(text=str(relatorio.total_clientes()))
-        d2.configure(text="no cadastro")
-        self._preencher_tabela(self.tabela_clientes, [
-            (nome, qtd_os, qtd_pag, moeda(total)) for nome, qtd_os, qtd_pag, total in ativos
-        ])
-        self.blocos["Clientes ativos"] = [
-            cabecalho_periodo,
-            ("Clientes ativos", ["Cliente", "Pedidos (OS)", "Pagamentos", "Total faturado"],
-             [[nome, qtd_os, qtd_pag, relatorios.valor_csv(total)] for nome, qtd_os, qtd_pag, total in ativos]),
-        ]
-
-    def _pedidos(self, inicio, fim, moeda, cabecalho_periodo):
-        ordens = relatorio.os_do_periodo(inicio, fim)
-        etiquetas_por_situacao = {"Pago": "pago", "Pendente": "pendente", "Atrasado": "atrasado"}
-        linhas, etiquetas, csv_linhas = [], [], []
-        com = sem = 0
-        total_com = total_sem = 0.0
-        for os_id, nome, data, itens, total, pagamento_id, vencimento, pago in ordens:
-            total = round(total, 2)
-            situacao = relatorios.situacao_da_os(pagamento_id, vencimento, pago)
-            if pagamento_id:
-                com += 1
-                total_com += total
-            else:
-                sem += 1
-                total_sem += total
-            linhas.append((f"{os_id:04d}", nome, vencimentos.iso_para_br(data), itens, moeda(total), situacao))
-            etiquetas.append(etiquetas_por_situacao.get(situacao))
-            csv_linhas.append([f"{os_id:04d}", nome, vencimentos.iso_para_br(data), itens,
-                               relatorios.valor_csv(total), situacao])
-        (v1, d1), (v2, d2), (v3, d3) = self.cartoes_os
-        v1.configure(text=str(len(ordens)))
-        d1.configure(text=moeda(round(total_com + total_sem, 2)))
-        v2.configure(text=str(sem))
-        d2.configure(text=moeda(round(total_sem, 2)))
-        v3.configure(text=str(com))
-        d3.configure(text=moeda(round(total_com, 2)))
-        self._preencher_tabela(self.tabela_os, linhas, etiquetas)
-        self.blocos["Pedidos (OS)"] = [
-            cabecalho_periodo,
-            ("Pedidos (OS)", ["OS", "Cliente", "Data", "Itens", "Total", "Pagamento"], csv_linhas),
-        ]
-
-    def _vencimentos(self, inicio, fim, cabecalho_periodo):
+    def _dados_vencimentos(self, inicio, fim):
         inicio_data, fim_data = date.fromisoformat(inicio), date.fromisoformat(fim)
         achados = []
-        for (_, nome, telefone, tipo, descricao, capacidade, serie,
-             referencia) in equipamento.listar_com_contato():
+        for (_, _, nome, telefone, tipo, descricao, capacidade, serie, referencia) in relatorio.equipamentos():
+            if not referencia:
+                continue
             venc = vencimentos.calcular_vencimento(referencia)
             if inicio_data <= venc <= fim_data:
-                achados.append((venc, nome, telefone or "", _texto_equipamento(tipo, descricao, capacidade),
+                achados.append((venc, nome, telefone or "", documentos.texto_equipamento(tipo, descricao, capacidade),
                                 serie or "", vencimentos.situacao(venc)))
         achados.sort(key=lambda a: (a[0], a[1].lower()))
+        colunas = [("Cliente", 3, "w"), ("Telefone", 2, "w"), ("Equipamento", 4, "w"),
+                   ("Nº de série", 2, "w"), ("Vencimento", 2, "center"), ("Situação", 2, "center")]
+        linhas = [{"id": None, "cores": {5: COR_SITUACAO[a[5]]}, "celulas": [
+            a[1], a[2] or "-", a[3], a[4] or "-", a[0].strftime("%d/%m/%Y"), a[5]]} for a in achados]
         ja_vencidos = sum(1 for a in achados if a[5] == "Vencido")
-        (v1, d1), (v2, d2) = self.cartoes_venc
-        v1.configure(text=str(len(achados)))
-        d1.configure(text="equipamentos com vencimento no período")
-        v2.configure(text=str(ja_vencidos))
-        d2.configure(text="ainda sem renovação")
-        etiquetas = [{"Vencido": "vencido", "Vence em breve": "breve"}.get(a[5]) for a in achados]
-        linhas = [(a[1], a[2], a[3], a[4], a[0].strftime("%d/%m/%Y"), a[5]) for a in achados]
-        self._preencher_tabela(self.tabela_venc, linhas, etiquetas)
-        self.blocos["Vencimentos"] = [
-            cabecalho_periodo,
-            ("Vencimentos no período",
-             ["Cliente", "Telefone", "Equipamento", "Nº de série", "Vencimento", "Situação"],
-             [list(linha) for linha in linhas]),
-        ]
+        resumo = f"{len(achados)} equipamento(s) com vencimento no período, {ja_vencidos} já vencido(s)"
+        extras = {"resumos": [f"Equipamentos que vencem no período: {len(achados)}",
+                              f"Já vencidos, sem renovação: {ja_vencidos}"], "tabelas": []}
+        return colunas, linhas, resumo, extras
 
-    # ---------- Exportar ----------
-    def _exportar(self):
+    def _dados_equipamentos(self, inicio, fim):
+        todos = relatorio.equipamentos()
+        colunas = [("Nº de série", 2, "w"), ("Tipo", 2, "w"), ("Descrição", 4, "w"),
+                   ("Cliente", 4, "w"), ("Vencimento", 2, "center"), ("Situação", 2, "center")]
+        linhas = []
+        for eid, _, nome, _, tipo, descricao, capacidade, serie, referencia in todos:
+            if referencia:
+                venc = vencimentos.calcular_vencimento(referencia)
+                situacao, texto_venc = vencimentos.situacao(venc), venc.strftime("%d/%m/%Y")
+            else:
+                situacao, texto_venc = "Sem data", "-"
+            linhas.append({"id": eid, "cores": {5: COR_SITUACAO.get(situacao, COR_CABECALHO)}, "celulas": [
+                serie or "-", documentos.NOMES_TIPO.get(tipo, tipo),
+                " ".join(p for p in (descricao, capacidade) if p) or "-", nome, texto_venc, situacao]})
+        resumo = f"{len(todos)} equipamento(s) cadastrado(s)  ·  o período não se aplica a esta lista"
+        extras = {"resumos": [f"Equipamentos cadastrados: {len(todos)}"], "tabelas": []}
+        return colunas, linhas, resumo, extras
+
+    # ---------- Busca, paginação e desenho da lista ----------
+    def _filtrar(self, manter_busca=False):
+        termo = relatorios.normalizar(self.busca.get().strip())
+        if termo:
+            self.filtradas = [l for l in self.linhas
+                              if termo in relatorios.normalizar(" ".join(str(c) for c in l["celulas"]))]
+        else:
+            self.filtradas = list(self.linhas)
+        if not manter_busca:
+            self.pagina = 0
+        self._desenhar()
+
+    def _mudar_pagina(self, passo):
+        self.pagina += passo
+        self._desenhar()
+
+    def _desenhar(self):
+        por_pagina = int(self.por_pagina.get())
+        paginas = max(1, -(-len(self.filtradas) // por_pagina))
+        self.pagina = max(0, min(self.pagina, paginas - 1))
+        inicio = self.pagina * por_pagina
+        visiveis = self.filtradas[inicio:inicio + por_pagina]
+
+        for widget in self.area.winfo_children():
+            widget.destroy()
+        tipo = self.tipo.get()
+        com_acoes = tipo in COM_ACOES
+        total_colunas = len(self.colunas) + (1 if com_acoes else 0)
+        ancoras = {"w": "w", "center": "center", "e": "e"}
+        for posicao, (titulo, peso, alinhamento) in enumerate(self.colunas):
+            self.area.columnconfigure(posicao, weight=peso)
+            ctk.CTkLabel(self.area, text=titulo.upper(), font=("Arial", 11, "bold"),
+                         text_color=COR_CABECALHO, anchor=ancoras[alinhamento]).grid(
+                row=0, column=posicao, sticky="ew", padx=8, pady=(8, 8))
+        if com_acoes:
+            self.area.columnconfigure(len(self.colunas), weight=0)
+            ctk.CTkLabel(self.area, text="AÇÕES", font=("Arial", 11, "bold"),
+                         text_color=COR_CABECALHO).grid(row=0, column=len(self.colunas), padx=8, pady=(8, 8))
+        self._divisoria(1, total_colunas)
+
+        for numero, linha in enumerate(visiveis):
+            linha_grade = 2 + numero * 2
+            for posicao, celula in enumerate(linha["celulas"]):
+                ctk.CTkLabel(
+                    self.area, text=str(celula), anchor=ancoras[self.colunas[posicao][2]],
+                    justify="left", font=("Arial", 13, "bold" if posicao == 0 else "normal"),
+                    text_color=linha["cores"].get(posicao, ("#1a1a1a", "#f2f2f2")),
+                ).grid(row=linha_grade, column=posicao, sticky="ew", padx=8, pady=11)
+            if com_acoes:
+                acoes = ctk.CTkFrame(self.area, fg_color="transparent")
+                acoes.grid(row=linha_grade, column=len(self.colunas), padx=8)
+                ctk.CTkButton(acoes, text="PDF", width=52, height=30,
+                              command=lambda i=linha["id"]: self._pdf_da_linha(i)).pack(side="left", padx=(0, 6))
+                ctk.CTkButton(acoes, text="Ver", width=52, height=30, fg_color="transparent", border_width=1,
+                              text_color=("#1a1a1a", "#f2f2f2"),
+                              command=lambda i=linha["id"]: self._ver_linha(i)).pack(side="left")
+            self._divisoria(linha_grade + 1, total_colunas)
+
+        if not self.filtradas:
+            ctk.CTkLabel(self.area, text="Nenhum registro encontrado.", text_color="gray").grid(
+                row=2, column=0, columnspan=total_colunas, pady=30)
+
+        complemento = f"  ·  {len(self.filtradas)} na busca" if len(self.filtradas) != len(self.linhas) else ""
+        self.resumo.configure(text=self.resumo_base + complemento)
+        primeiro = inicio + 1 if self.filtradas else 0
+        self.indicador.configure(
+            text=f"Mostrando {primeiro}-{inicio + len(visiveis)} de {len(self.filtradas)}  ·  página {self.pagina + 1} de {paginas}")
+        self.botao_anterior.configure(state="normal" if self.pagina > 0 else "disabled")
+        self.botao_proxima.configure(state="normal" if self.pagina < paginas - 1 else "disabled")
+
+    def _divisoria(self, linha, colunas):
+        ctk.CTkFrame(self.area, height=1, fg_color=COR_LINHA, corner_radius=0).grid(
+            row=linha, column=0, columnspan=colunas, sticky="ew")
+
+    # ---------- Montagem dos documentos ----------
+    def _empresa(self):
+        return preferencias.obter("empresa", {}) or {}
+
+    def _documento_da_lista(self):
+        tipo = self.tipo.get()
+        inicio, fim = self.periodo
+        subtitulos = []
+        if tipo != "Equipamentos":
+            subtitulos.append(f"Período: {vencimentos.iso_para_br(inicio)} a {vencimentos.iso_para_br(fim)}")
+        if self.busca.get().strip():
+            subtitulos.append(f"Busca: {self.busca.get().strip()}")
+        pesos = [peso for _, peso, _ in self.colunas]
+        alinhamentos = [{"w": "e", "center": "c", "e": "d"}[a] for _, _, a in self.colunas]
+        elementos = documentos.documento_lista(
+            self._empresa(), self.obter_usuario(), datetime.now(), f"Relatório de {tipo.lower()}",
+            subtitulos, [t for t, _, _ in self.colunas], [l["celulas"] for l in self.filtradas],
+            pesos, alinhamentos, self.extras["resumos"], self.extras["tabelas"])
+        return elementos, f"relatorio-{relatorios.nome_de_arquivo(tipo)}"
+
+    def _documento_da_linha(self, identificador):
+        tipo = self.tipo.get()
+        inicio, fim = self.periodo
+        if tipo == "Clientes":
+            cliente = relatorio.dados_do_cliente(identificador)
+            ordens = []
+            for ordem in relatorio.ordens_do_cliente(identificador, inicio, fim):
+                ordem["situacao"] = relatorios.situacao_da_os(ordem["pagamento_id"], ordem["vencimento"], ordem["pago"])
+                ordem["total"] = round(sum(i[6] for i in ordem["itens"]), 2)
+                ordens.append(ordem)
+            elementos = documentos.documento_cliente(
+                self._empresa(), self.obter_usuario(), datetime.now(), cliente, inicio, fim, ordens)
+            return elementos, f"relatorio-os-{relatorios.nome_de_arquivo(cliente['nome'])}"
+        equipamento = relatorio.dados_do_equipamento(identificador)
+        cliente = relatorio.dados_do_cliente(equipamento["cliente_id"])
+        if equipamento["referencia_iso"]:
+            venc = vencimentos.calcular_vencimento(equipamento["referencia_iso"])
+            equipamento["vencimento_iso"], equipamento["situacao"] = venc.isoformat(), vencimentos.situacao(venc)
+        else:
+            equipamento["vencimento_iso"], equipamento["situacao"] = None, "Sem data"
+        historico = [
+            (data, origem, tipo_servico, relatorios.situacao_da_os(pid, venc_p, pago), valor)
+            for data, origem, tipo_servico, valor, pid, venc_p, pago in relatorio.historico_do_equipamento(identificador)
+        ]
+        elementos = documentos.documento_equipamento(
+            self._empresa(), self.obter_usuario(), datetime.now(), cliente, equipamento, historico)
+        return elementos, f"relatorio-equipamento-{relatorios.nome_de_arquivo(equipamento['numero_serie'] or str(identificador))}"
+
+    # ---------- Ações ----------
+    def _configurar(self):
+        JanelaConfiguracao(self)
+
+    def _pdf_da_lista(self):
         if self.periodo is None:
             return
-        aba = self.abas.get()
+        elementos, nome = self._documento_da_lista()
+        self._salvar_pdf(elementos, nome, f"Relatório de {self.tipo.get().lower()}")
+
+    def _pdf_da_linha(self, identificador):
+        elementos, nome = self._documento_da_linha(identificador)
+        self._salvar_pdf(elementos, nome, nome.replace("-", " "))
+
+    def _ver_linha(self, identificador):
+        elementos, nome = self._documento_da_linha(identificador)
+        JanelaVisualizacao(self, "Visualizar relatório", documentos.para_texto(elementos),
+                           lambda: self._salvar_pdf(elementos, nome, nome.replace("-", " ")))
+
+    def _salvar_pdf(self, elementos, nome, titulo):
         inicio, fim = self.periodo
-        sugestao = (
-            f"relatorio-{aba.lower().replace(' ', '-').replace('(', '').replace(')', '')}"
-            f"-{inicio}-a-{fim}.csv"
-        )
+        sugestao = f"{nome}-{inicio}-a-{fim}.pdf" if self.tipo.get() != "Equipamentos" else f"{nome}.pdf"
         caminho = filedialog.asksaveasfilename(
-            title="Exportar relatório", defaultextension=".csv", initialfile=sugestao,
-            filetypes=[("Planilha CSV", "*.csv")],
-        )
+            title="Salvar relatório em PDF", defaultextension=".pdf", initialfile=sugestao,
+            filetypes=[("Arquivo PDF", "*.pdf")])
         if not caminho:
             return
         try:
-            relatorios.escrever_csv(caminho, self.blocos[aba])
+            documentos.gravar_pdf(elementos, caminho, titulo)
         except OSError as erro:
             messagebox.showerror("Erro", f"Não foi possível salvar o arquivo:\n{erro}")
             return
-        messagebox.showinfo("Exportado", f"Relatório salvo em:\n{caminho}")
+        if messagebox.askyesno("PDF gerado", f"Relatório salvo em:\n{caminho}\n\nAbrir o PDF agora?"):
+            try:
+                os.startfile(caminho)  # só existe no Windows
+            except (AttributeError, OSError):
+                pass
