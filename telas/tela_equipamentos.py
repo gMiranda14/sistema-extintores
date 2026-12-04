@@ -375,7 +375,7 @@ class JanelaEdicaoEquipamento(ctk.CTkToplevel):
             self.grab_set()
 
     def atualizar(self):
-        dados = self.formulario.ler()
+        dados = self.formulario.ler(self.id_equipamento)
         if dados is None:
             return
         equipamento.atualizar(self.id_equipamento, dados)
