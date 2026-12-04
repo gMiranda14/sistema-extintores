@@ -51,14 +51,16 @@ def _texto_equipamento(tipo, descricao, capacidade):
 class JanelaOS(ctk.CTkToplevel):
     """Janela para criar uma ordem de serviço com vários equipamentos de uma vez."""
 
-    def __init__(self, master, ao_concluir):
+    def __init__(self, master, ao_concluir, id_os=None):
         super().__init__(master)
         self.ao_concluir = ao_concluir
+        self.id_os = id_os  # com um número, a janela edita essa OS em vez de criar uma nova
+        self.cliente_fixo = None
         self.itens = []
         self.rotulo_para_id = {}
         self.valor_sugerido = ""
 
-        self.title("Nova ordem de serviço")
+        self.title("Editar ordem de serviço" if id_os else "Nova ordem de serviço")
         self.geometry("980x760")
         self.transient(master.winfo_toplevel())
 
@@ -67,7 +69,10 @@ class JanelaOS(ctk.CTkToplevel):
         self._montar_rodape()
 
         self._carregar_clientes()
-        self.campo_data.insert(0, date.today().strftime("%d/%m/%Y"))
+        if id_os is None:
+            self.campo_data.insert(0, date.today().strftime("%d/%m/%Y"))
+        else:
+            self._carregar_da_os()
         self._tipo_mudou("Extintor")
         self.after(150, self._focar)
 
@@ -89,9 +94,15 @@ class JanelaOS(ctk.CTkToplevel):
         quadro.pack(fill="x", padx=15, pady=(15, 0))
         quadro.columnconfigure((0, 1, 2, 3), weight=1, uniform="col")
 
-        self._rotulo(quadro, "Cliente *", 0, 0, 3)
-        self.campo_cliente = SeletorCliente(quadro)
-        self.campo_cliente.grid(row=1, column=0, columnspan=3, sticky="ew", padx=5)
+        if self.id_os is None:
+            self._rotulo(quadro, "Cliente *", 0, 0, 3)
+            self.campo_cliente = SeletorCliente(quadro)
+            self.campo_cliente.grid(row=1, column=0, columnspan=3, sticky="ew", padx=5)
+        else:
+            self._rotulo(quadro, "Cliente (não pode ser trocado)", 0, 0, 3)
+            self.campo_cliente = None
+            self.rotulo_cliente = ctk.CTkLabel(quadro, text="", anchor="w", font=("Arial", 14, "bold"))
+            self.rotulo_cliente.grid(row=1, column=0, columnspan=3, sticky="ew", padx=5)
 
         self._rotulo(quadro, "Data da OS *", 0, 3)
         self.campo_data = ctk.CTkEntry(quadro, placeholder_text="dd/mm/aaaa")
@@ -181,6 +192,10 @@ class JanelaOS(ctk.CTkToplevel):
         faixa = ctk.CTkFrame(self, fg_color="transparent")
         faixa.pack(fill="x", padx=15, pady=(10, 0))
         ctk.CTkButton(
+            faixa, text="Editar item selecionado", fg_color="gray",
+            command=self._editar_item,
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
             faixa, text="Remover item selecionado", fg_color="gray",
             command=self._remover_item,
         ).pack(side="left")
@@ -189,7 +204,9 @@ class JanelaOS(ctk.CTkToplevel):
 
         botoes = ctk.CTkFrame(self, fg_color="transparent")
         botoes.pack(fill="x", padx=15, pady=15)
-        ctk.CTkButton(botoes, text="Salvar OS", command=self._salvar).pack(
+        ctk.CTkButton(
+            botoes, text="Salvar alterações" if self.id_os else "Salvar OS", command=self._salvar
+        ).pack(
             side="left", padx=(0, 10)
         )
         ctk.CTkButton(botoes, text="Cancelar", fg_color="gray", command=self.destroy).pack(
@@ -206,10 +223,25 @@ class JanelaOS(ctk.CTkToplevel):
                 rotulo = f"{rotulo} (nº {id_})"
             self.rotulo_para_id[rotulo] = id_
             itens.append((rotulo, nome, doc or ""))
-        self.campo_cliente.carregar(itens)
+        if self.campo_cliente is not None:
+            self.campo_cliente.carregar(itens)
 
     def _cliente_escolhido(self):
+        if self.cliente_fixo is not None:
+            return self.cliente_fixo
         return self.rotulo_para_id.get(self.campo_cliente.get())
+
+    def _carregar_da_os(self):
+        """Edição: traz para a janela os dados e os itens da OS."""
+        cliente_id, nome, data, observacao, itens = ordem_servico.buscar(self.id_os)
+        self.cliente_fixo = cliente_id
+        self.rotulo_cliente.configure(text=nome)
+        self.campo_data.insert(0, vencimentos.iso_para_br(data))
+        if observacao:
+            self.campo_obs.insert(0, observacao)
+        self.itens = itens
+        self._atualizar_itens()
+        self.title(f"Editar OS {self.id_os:04d}")
 
     def _tipo_mudou(self, tipo_nome):
         servicos = list(SERVICOS_POR_TIPO[tipo_nome])
@@ -292,7 +324,7 @@ class JanelaOS(ctk.CTkToplevel):
         erro = ordem_servico.validar_item(self._cliente_escolhido(), {
             "tipo_servico": self._tipo_servico(), "tipo": tipo, "descricao": descricao,
             "capacidade": self.campo_capacidade.get().strip(), "numero_serie": serie,
-        })
+        }, self.id_os)
         if erro:
             self._aviso(erro)
             return
@@ -325,6 +357,37 @@ class JanelaOS(ctk.CTkToplevel):
         self.campo_manutencao.delete(0, "end")
         self.campo_serie.focus_set()
         self._atualizar_itens()
+
+
+    def _editar_item(self):
+        """Tira o item da lista e leva os dados dele de volta para os campos, para corrigir."""
+        selecao = self.tabela_itens.selection()
+        if not selecao:
+            self._aviso("Selecione um equipamento na lista.")
+            return
+        item = self.itens.pop(int(selecao[0]))
+        tipo_nome = next(nome for nome, valor in TIPOS.items() if valor == item["tipo"])
+        self.campo_tipo.set(tipo_nome)
+        self._tipo_mudou(tipo_nome)
+        servico_nome = next(
+            nome for nome, valor in SERVICOS_POR_TIPO[tipo_nome].items()
+            if valor == item["tipo_servico"]
+        )
+        self.campo_servico.set(servico_nome)
+        textos = (
+            (self.campo_descricao, item["descricao"] or ""),
+            (self.campo_capacidade, item["capacidade"] or ""),
+            (self.campo_serie, item["numero_serie"] or ""),
+            (self.campo_manutencao, vencimentos.iso_para_br(item["data_ultima_manutencao"])),
+            (self.campo_valor, f"{item['valor_unitario']:.2f}".replace(".", ",")),
+        )
+        for campo, texto in textos:
+            campo.delete(0, "end")
+            campo.insert(0, texto)
+        self.valor_sugerido = ""  # o valor veio do item, não de uma sugestão
+        self.dica.configure(text="Item de volta nos campos: corrija e clique em Adicionar.")
+        self._atualizar_itens()
+
 
     def _remover_item(self):
         selecao = self.tabela_itens.selection()
@@ -369,16 +432,18 @@ class JanelaOS(ctk.CTkToplevel):
             self._aviso("Adicione pelo menos um equipamento à OS.")
             return
 
-        try: 
-            os_id = ordem_servico.criar(
-                cliente_id, data_iso, self.campo_obs.get().strip() or None, self.itens
-            )
+        observacao = self.campo_obs.get().strip() or None
+        try:
+            if self.id_os is None:
+                os_id = ordem_servico.criar(cliente_id, data_iso, observacao, self.itens)
+            else:
+                ordem_servico.atualizar(self.id_os, data_iso, observacao, self.itens)
+                os_id = self.id_os
         except ValueError as erro:
-            self.aviso(str(erro))
+            self._aviso(str(erro))
             return
         self.destroy()
         self.ao_concluir(os_id)
-
 
 class TelaOrdens(ctk.CTkFrame):
     """Pedidos (OS) agrupados por cliente: cliente > OS > equipamentos."""
@@ -423,6 +488,9 @@ class TelaOrdens(ctk.CTkFrame):
         ctk.CTkButton(
             barra, text="Recolher tudo", fg_color="gray",
             command=lambda: self._definir_abertos(False),
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
+            barra, text="Editar OS selecionada", command=self._editar,
         ).pack(side="left", padx=(0, 8))
         ctk.CTkButton(
             barra, text="Excluir OS selecionada", fg_color="#b33a3a",
@@ -557,6 +625,41 @@ class TelaOrdens(ctk.CTkFrame):
             "e já aparecem em Equipamentos e em Vencimentos.",
         )
 
+
+    def _editar(self):
+        selecao = self.arvore.selection()
+        if not selecao or not selecao[0].startswith("o"):
+            messagebox.showwarning(
+                "Atenção", "Selecione uma OS (a linha que começa com “OS”) para editar."
+            )
+            return
+        os_id = int(selecao[0][1:])
+        if ordem_servico.tem_pagamento(os_id):
+            messagebox.showwarning(
+                "Atenção",
+                "Esta OS já tem pagamento registrado. Para alterá-la, exclua o pagamento "
+                "primeiro (em Pagamentos): a OS volta a ficar livre para editar.",
+            )
+            return
+        if self.janela is not None and self.janela.winfo_exists():
+            return
+        self.janela = JanelaOS(self, self._os_editada, id_os=os_id)
+
+    def _os_editada(self, os_id):
+        self.carregar_lista()
+        no = f"o{os_id}"
+        if self.arvore.exists(no):
+            self.arvore.item(self.arvore.parent(no), open=True)
+            self.arvore.item(no, open=True)
+            self.arvore.selection_set(no)
+            self.arvore.see(no)
+        messagebox.showinfo(
+            "OS atualizada",
+            f"OS {os_id:04d} atualizada. Os equipamentos que ela cadastrou foram acertados "
+            "em Equipamentos e em Vencimentos.",
+        )
+
+
     def _excluir(self):
         selecao = self.arvore.selection()
         if not selecao or not selecao[0].startswith("o"):
@@ -566,8 +669,8 @@ class TelaOrdens(ctk.CTkFrame):
             return
         os_id = int(selecao[0][1:])
         pergunta = (
-            f"Excluir a OS {os_id:04d}?\n\nOs equipamentos que ela cadastrou continuam "
-            "em Equipamentos."
+           f"Excluir a OS {os_id:04d}?\n\nOs equipamentos que ela cadastrou e que não são "
+            "usados em outro pedido também serão removidos de Equipamentos."
         )
         if messagebox.askyesno("Confirmar", pergunta):
             try:

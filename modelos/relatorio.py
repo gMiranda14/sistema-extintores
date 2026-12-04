@@ -71,11 +71,12 @@ def os_sem_pagamento(inicio_iso, fim_iso):
 def clientes_atendidos(inicio_iso, fim_iso):
     """Clientes com pelo menos uma OS ou um pagamento no período.
 
-    Devolve (id, nome, quantidade de OS, quantidade de pagamentos, total faturado)."""
+    Devolve (id, nome, quantidade de OS, quantidade de pagamentos, total faturado,
+    quantidade de equipamentos cadastrados)."""
     periodo = (inicio_iso, fim_iso) * 3
     with conectar() as conn:
         return conn.execute(
-            """SELECT id, nome, qtd_os, qtd_pagamentos, total FROM (
+            """SELECT id, nome, qtd_os, qtd_pagamentos, total, qtd_equipamentos FROM (
                    SELECT c.id AS id, c.nome AS nome,
                           (SELECT COUNT(*) FROM ordem_servico o
                            WHERE o.cliente_id = c.id AND o.data BETWEEN ? AND ?) AS qtd_os,
@@ -85,7 +86,9 @@ def clientes_atendidos(inicio_iso, fim_iso):
                           (SELECT COALESCE(SUM(i.quantidade * i.valor_unitario), 0)
                            FROM item_pagamento i JOIN pagamento p ON p.id = i.pagamento_id
                            WHERE p.cliente_id = c.id
-                             AND p.data_servico BETWEEN ? AND ?) AS total
+                             AND p.data_servico BETWEEN ? AND ?) AS total,
+                          (SELECT COUNT(*) FROM equipamento e
+                           WHERE e.cliente_id = c.id) AS qtd_equipamentos
                    FROM cliente c
                )
                WHERE qtd_os > 0 OR qtd_pagamentos > 0
@@ -100,15 +103,21 @@ def total_clientes():
 
 
 def dados_do_cliente(cliente_id):
-    """Dados cadastrais do cliente, em um dicionário."""
+    """Dados cadastrais do cliente e quantos extintores e mangueiras ele tem, em um dicionário."""
     with conectar() as conn:
         linha = conn.execute(
             "SELECT nome, cpf_cnpj, telefone, endereco, email FROM cliente WHERE id = ?",
             (cliente_id,),
         ).fetchone()
+        contagem = dict(conn.execute(
+            "SELECT tipo, COUNT(*) FROM equipamento WHERE cliente_id = ? GROUP BY tipo",
+            (cliente_id,),
+        ).fetchall())
     nome, cpf_cnpj, telefone, endereco, email = linha
     return {"nome": nome, "cpf_cnpj": cpf_cnpj, "telefone": telefone,
-            "endereco": endereco, "email": email}
+            "endereco": endereco, "email": email,
+            "extintores": contagem.get("extintor", 0),
+            "mangueiras": contagem.get("mangueira", 0)}
 
 
 def ordens_do_cliente(cliente_id, inicio_iso, fim_iso):

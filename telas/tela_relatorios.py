@@ -223,16 +223,19 @@ class TelaRelatorios(ctk.CTkFrame):
 
     def _dados_clientes(self, inicio, fim):
         ativos = relatorio.clientes_atendidos(inicio, fim)
-        colunas = [("Cliente", 4, "w"), ("Pedidos (OS)", 2, "center"),
+        colunas = [("Cliente", 4, "w"), ("Equipamentos", 2, "center"), ("Pedidos (OS)", 2, "center"),
                    ("Pagamentos", 2, "center"), ("Total faturado", 2, "e")]
         linhas = [
-            {"id": cid, "celulas": [nome, qos, qpag, documentos.moeda(total)], "cores": {}}
-            for cid, nome, qos, qpag, total in ativos
+            {"id": cid, "celulas": [nome, qeq, qos, qpag, documentos.moeda(total)], "cores": {}}
+            for cid, nome, qos, qpag, total, qeq in ativos
         ]
         total = round(sum(a[4] for a in ativos), 2)
+        equipamentos = sum(a[5] for a in ativos)
         resumo = (f"{len(ativos)} cliente(s) ativo(s) de {relatorio.total_clientes()} cadastrados "
                   f"(com pedido ou pagamento no período)  ·  faturado: {documentos.moeda(total)}")
-        extras = {"resumos": [f"Clientes ativos: {len(ativos)}", f"Total faturado: {documentos.moeda(total)}"],
+        extras = {"resumos": [f"Clientes ativos: {len(ativos)}",
+                              f"Equipamentos desses clientes: {equipamentos}",
+                              f"Total faturado: {documentos.moeda(total)}"],
                   "tabelas": []}
         return colunas, linhas, resumo, extras
 

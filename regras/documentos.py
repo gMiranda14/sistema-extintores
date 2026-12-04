@@ -51,6 +51,19 @@ def _carimbo(emissor, agora):
 def _ou_traco(valor):
     return (valor or "").strip() or "-"
 
+def _texto_equipamentos(cliente):
+    """Ex.: 'Equipamentos: 3 (2 extintores e 1 mangueira)'."""
+    extintores, mangueiras = cliente["extintores"], cliente["mangueiras"]
+    total = extintores + mangueiras
+    if total == 0:
+        return "Equipamentos: 0"
+    partes = []
+    if extintores:
+        partes.append(f"{extintores} extintor" + ("es" if extintores != 1 else ""))
+    if mangueiras:
+        partes.append(f"{mangueiras} mangueira" + ("s" if mangueiras != 1 else ""))
+    return f"Equipamentos: {total} ({' e '.join(partes)})"
+
 
 def documento_cliente(empresa, emissor, agora, cliente, inicio_iso, fim_iso, ordens):
     """ordens = lista de dicionários: id, data, observacao, situacao, itens, total.
@@ -68,6 +81,7 @@ def documento_cliente(empresa, emissor, agora, cliente, inicio_iso, fim_iso, ord
                 f"Contato: {_ou_traco(cliente['telefone'])}",
                 f"Endereço: {_ou_traco(cliente['endereco'])}",
                 f"E-mail: {_ou_traco(cliente['email'])}",
+                _texto_equipamentos(cliente),
             ]),
             ("Período do relatório", [
                 f"De: {vencimentos.iso_para_br(inicio_iso)}",

@@ -72,7 +72,8 @@ def criar_tabelas():
             capacidade TEXT,
             numero_serie TEXT,
             data_ultima_manutencao TEXT,
-            valor_unitario REAL NOT NULL
+            valor_unitario REAL NOT NULL,
+            criou_equipamento INTEGER NOT NULL DEFAULT 0
         );
 
         CREATE TABLE IF NOT EXISTS usuario (
@@ -103,6 +104,17 @@ def criar_tabelas():
         if "os_id" not in colunas:
             conn.execute(
                 "ALTER TABLE pagamento ADD COLUMN os_id INTEGER REFERENCES ordem_servico(id)"
+            )
+
+        # Marca os itens de OS que cadastraram o equipamento (para a OS poder desfazer o que fez).
+        # Em bancos antigos, toda venda é tratada como a que cadastrou o equipamento.
+        colunas_os = [linha[1] for linha in conn.execute("PRAGMA table_info(item_os)")]
+        if "criou_equipamento" not in colunas_os:
+            conn.execute(
+                "ALTER TABLE item_os ADD COLUMN criou_equipamento INTEGER NOT NULL DEFAULT 0"
+            )
+            conn.execute(
+                "UPDATE item_os SET criou_equipamento = 1 WHERE tipo_servico LIKE 'venda%'"
             )
 
         # Uma OS só pode ficar ligada a um pagamento
