@@ -51,30 +51,67 @@ def _texto_equipamento(tipo, descricao, capacidade):
 class JanelaOS(ctk.CTkToplevel):
     """Janela para criar uma ordem de serviço com vários equipamentos de uma vez."""
 
-    def __init__(self, master, ao_concluir, id_os=None):
+    def __init__(self, master):
         super().__init__(master)
-        self.ao_concluir = ao_concluir
-        self.id_os = id_os  # com um número, a janela edita essa OS em vez de criar uma nova
+        self.withdraw()  # fica escondida: só aparece quando for aberta
+        self.ao_concluir = None
+        self.id_os = None  # com um número, a janela está editando essa OS
         self.cliente_fixo = None
         self.itens = []
         self.rotulo_para_id = {}
         self.valor_sugerido = ""
 
-        self.title("Editar ordem de serviço" if id_os else "Nova ordem de serviço")
+        self.title("Nova ordem de serviço")
         self.geometry("980x760")
         self.transient(master.winfo_toplevel())
+        self.protocol("WM_DELETE_WINDOW", self.fechar)
 
         self._montar_dados()
         self._montar_itens()
         self._montar_rodape()
+        self._tipo_mudou("Extintor")
 
-        self._carregar_clientes()
+    def abrir(self, ao_concluir, id_os=None):
+        """Mostra a janela, vazia (OS nova) ou com os dados de uma OS (edição).
+
+        A janela é montada uma vez só e reaproveitada: abrir fica instantâneo."""
+        self.ao_concluir = ao_concluir
+        self.id_os = id_os
+        self.cliente_fixo = None
+        self.itens = []
+        self.valor_sugerido = ""
+        self._limpar_campos()
+        self._carregar_clientes()  # sempre, para os clientes novos aparecerem
         if id_os is None:
+            self.title("Nova ordem de serviço")
+            self.titulo_cliente.configure(text="Cliente *")
+            self.rotulo_cliente.grid_remove()
+            self.campo_cliente.grid()
+            self.botao_salvar.configure(text="Salvar OS")
             self.campo_data.insert(0, date.today().strftime("%d/%m/%Y"))
         else:
+            self.titulo_cliente.configure(text="Cliente (não pode ser trocado)")
+            self.campo_cliente.grid_remove()
+            self.rotulo_cliente.grid()
+            self.botao_salvar.configure(text="Salvar alterações")
             self._carregar_da_os()
         self._tipo_mudou("Extintor")
-        self.after(150, self._focar)
+        self._atualizar_itens()
+        self.deiconify()
+        self.lift()
+        self.after(100, self._focar)
+
+    def fechar(self):
+        self.grab_release()
+        self.withdraw()
+
+    def _limpar_campos(self):
+        self.campo_cliente.set("")
+        for campo in (self.campo_data, self.campo_obs, self.campo_descricao, self.campo_capacidade,
+                      self.campo_serie, self.campo_manutencao, self.campo_valor):
+            campo.delete(0, "end")
+        self.campo_tipo.set("Extintor")
+        self.dica.configure(text="")
 
     def _focar(self):
         if self.winfo_exists():
@@ -94,15 +131,13 @@ class JanelaOS(ctk.CTkToplevel):
         quadro.pack(fill="x", padx=15, pady=(15, 0))
         quadro.columnconfigure((0, 1, 2, 3), weight=1, uniform="col")
 
-        if self.id_os is None:
-            self._rotulo(quadro, "Cliente *", 0, 0, 3)
-            self.campo_cliente = SeletorCliente(quadro)
-            self.campo_cliente.grid(row=1, column=0, columnspan=3, sticky="ew", padx=5)
-        else:
-            self._rotulo(quadro, "Cliente (não pode ser trocado)", 0, 0, 3)
-            self.campo_cliente = None
-            self.rotulo_cliente = ctk.CTkLabel(quadro, text="", anchor="w", font=("Arial", 14, "bold"))
-            self.rotulo_cliente.grid(row=1, column=0, columnspan=3, sticky="ew", padx=5)
+        self.titulo_cliente = ctk.CTkLabel(quadro, text="Cliente *")
+        self.titulo_cliente.grid(row=0, column=0, columnspan=3, sticky="w", padx=5, pady=(8, 0))
+        self.campo_cliente = SeletorCliente(quadro)
+        self.campo_cliente.grid(row=1, column=0, columnspan=3, sticky="ew", padx=5)
+        self.rotulo_cliente = ctk.CTkLabel(quadro, text="", anchor="w", font=("Arial", 14, "bold"))
+        self.rotulo_cliente.grid(row=1, column=0, columnspan=3, sticky="ew", padx=5)
+        self.rotulo_cliente.grid_remove()
 
         self._rotulo(quadro, "Data da OS *", 0, 3)
         self.campo_data = ctk.CTkEntry(quadro, placeholder_text="dd/mm/aaaa")
@@ -204,17 +239,13 @@ class JanelaOS(ctk.CTkToplevel):
 
         botoes = ctk.CTkFrame(self, fg_color="transparent")
         botoes.pack(fill="x", padx=15, pady=15)
-        ctk.CTkButton(
-            botoes, text="Salvar alterações" if self.id_os else "Salvar OS", command=self._salvar
-        ).pack(
-            side="left", padx=(0, 10)
-        )
-        ctk.CTkButton(botoes, text="Cancelar", fg_color="gray", command=self.destroy).pack(
-            side="left"
-        )
+        self.botao_salvar = ctk.CTkButton(botoes, text="Salvar OS", command=self._salvar)
+        self.botao_salvar.pack(side="left", padx=(0, 10))
+        ctk.CTkButton(botoes, text="Cancelar", fg_color="gray", command=self.fechar).pack(side="left")
 
     # ---------- Cliente, tipo e serviço ----------
     def _carregar_clientes(self):
+        self.rotulo_para_id = {}
         clientes = cliente.listar_para_selecao()
         rotulos = [f"{nome} - {doc}" if doc else nome for _, nome, doc in clientes]
         itens = []
@@ -223,8 +254,7 @@ class JanelaOS(ctk.CTkToplevel):
                 rotulo = f"{rotulo} (nº {id_})"
             self.rotulo_para_id[rotulo] = id_
             itens.append((rotulo, nome, doc or ""))
-        if self.campo_cliente is not None:
-            self.campo_cliente.carregar(itens)
+        self.campo_cliente.carregar(itens)
 
     def _cliente_escolhido(self):
         if self.cliente_fixo is not None:
@@ -252,8 +282,7 @@ class JanelaOS(ctk.CTkToplevel):
     def _tipo_servico(self):
         return SERVICOS_POR_TIPO[self.campo_tipo.get()].get(self.campo_servico.get())
 
-
-        # ---------- Equipamento que já existe ----------
+    # ---------- Equipamento que já existe ----------
     def _preencher_pela_serie(self):
         """Em manutenção ou teste, o nº de série de um equipamento do cliente traz os dados dele."""
         serie = self.campo_serie.get().strip()
@@ -358,7 +387,6 @@ class JanelaOS(ctk.CTkToplevel):
         self.campo_serie.focus_set()
         self._atualizar_itens()
 
-
     def _editar_item(self):
         """Tira o item da lista e leva os dados dele de volta para os campos, para corrigir."""
         selecao = self.tabela_itens.selection()
@@ -387,7 +415,6 @@ class JanelaOS(ctk.CTkToplevel):
         self.valor_sugerido = ""  # o valor veio do item, não de uma sugestão
         self.dica.configure(text="Item de volta nos campos: corrija e clique em Adicionar.")
         self._atualizar_itens()
-
 
     def _remover_item(self):
         selecao = self.tabela_itens.selection()
@@ -442,8 +469,9 @@ class JanelaOS(ctk.CTkToplevel):
         except ValueError as erro:
             self._aviso(str(erro))
             return
-        self.destroy()
+        self.fechar()
         self.ao_concluir(os_id)
+
 
 class TelaOrdens(ctk.CTkFrame):
     """Pedidos (OS) agrupados por cliente: cliente > OS > equipamentos."""
@@ -455,12 +483,12 @@ class TelaOrdens(ctk.CTkFrame):
         self._montar_acoes()
         self._montar_arvore()
         self.carregar_lista()
+        self.after(900, self._preparar_janela)  # monta a janela escondida, para abrir já pronta
 
     def atualizar(self):
         """Chamada pelo menu sempre que a tela é aberta."""
         self.carregar_lista()
 
-    # ---------- Montagem ----------
     def _montar_cabecalho(self):
         topo = ctk.CTkFrame(self, fg_color="transparent")
         topo.pack(fill="x", padx=15, pady=(15, 0))
@@ -468,10 +496,8 @@ class TelaOrdens(ctk.CTkFrame):
             side="left"
         )
         ctk.CTkButton(topo, text="+ Nova OS", command=self._nova).pack(side="right")
-
         self.resumo = ctk.CTkLabel(self, text="", text_color="gray", anchor="w")
         self.resumo.pack(anchor="w", padx=20, pady=(4, 0))
-
         self.busca = ctk.CTkEntry(
             self, placeholder_text="Buscar por cliente, nº da OS ou nº de série..."
         )
@@ -519,7 +545,6 @@ class TelaOrdens(ctk.CTkFrame):
         self.arvore.pack(side="left", fill="both", expand=True)
         barra.pack(side="right", fill="y")
 
-    # ---------- Lista ----------
     def carregar_lista(self):
         busca = _normalizar(self.busca.get().strip())
         etiquetas = {"Pago": "pago", "Pendente": "pendente", "Atrasado": "atrasado"}
@@ -605,11 +630,20 @@ class TelaOrdens(ctk.CTkFrame):
             for no_os in self.arvore.get_children(no_cliente):
                 self.arvore.item(no_os, open=aberto)
 
-    # ---------- Ações ----------
+    def _janela_os(self):
+        """A janela de OS é montada uma vez (escondida) e reaproveitada nas aberturas seguintes."""
+        if self.janela is None or not self.janela.winfo_exists():
+            self.janela = JanelaOS(self)
+        return self.janela
+
+    def _preparar_janela(self):
+        if self.winfo_exists():
+            self._janela_os()
+
     def _nova(self):
-        if self.janela is not None and self.janela.winfo_exists():
-            return
-        self.janela = JanelaOS(self, self._os_criada)
+        janela = self._janela_os()
+        if not janela.winfo_viewable():
+            janela.abrir(self._os_criada)
 
     def _os_criada(self, os_id):
         self.carregar_lista()
@@ -624,7 +658,6 @@ class TelaOrdens(ctk.CTkFrame):
             f"OS {os_id:04d} criada. Os equipamentos foram cadastrados ou atualizados, "
             "e já aparecem em Equipamentos e em Vencimentos.",
         )
-
 
     def _editar(self):
         selecao = self.arvore.selection()
@@ -641,9 +674,9 @@ class TelaOrdens(ctk.CTkFrame):
                 "primeiro (em Pagamentos): a OS volta a ficar livre para editar.",
             )
             return
-        if self.janela is not None and self.janela.winfo_exists():
-            return
-        self.janela = JanelaOS(self, self._os_editada, id_os=os_id)
+        janela = self._janela_os()
+        if not janela.winfo_viewable():
+            janela.abrir(self._os_editada, os_id)
 
     def _os_editada(self, os_id):
         self.carregar_lista()
@@ -659,7 +692,6 @@ class TelaOrdens(ctk.CTkFrame):
             "em Equipamentos e em Vencimentos.",
         )
 
-
     def _excluir(self):
         selecao = self.arvore.selection()
         if not selecao or not selecao[0].startswith("o"):
@@ -669,7 +701,7 @@ class TelaOrdens(ctk.CTkFrame):
             return
         os_id = int(selecao[0][1:])
         pergunta = (
-           f"Excluir a OS {os_id:04d}?\n\nOs equipamentos que ela cadastrou e que não são "
+            f"Excluir a OS {os_id:04d}?\n\nOs equipamentos que ela cadastrou e que não são "
             "usados em outro pedido também serão removidos de Equipamentos."
         )
         if messagebox.askyesno("Confirmar", pergunta):

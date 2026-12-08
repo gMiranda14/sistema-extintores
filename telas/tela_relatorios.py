@@ -23,6 +23,7 @@ PERIODOS = ["Este mês", "Mês anterior", "Este ano", "Personalizado"]
 POR_PAGINA = ["10", "25", "50", "100"]
 # Tipos de relatório que têm PDF e visualização por linha
 COM_ACOES = {"Clientes", "Equipamentos"}
+ANCORAS = {"w": "w", "center": "center", "e": "e"}
 
 
 def _ligar_mascara_data(entrada):
@@ -166,6 +167,9 @@ class TelaRelatorios(ctk.CTkFrame):
     def _montar_lista(self):
         self.area = ctk.CTkScrollableFrame(self, fg_color="transparent")
         self.area.pack(fill="both", expand=True, padx=15, pady=(0, 5))
+        self._layout = None  # tipo e colunas que a lista está mostrando agora
+        self._pool = []  # linhas já criadas, reaproveitadas a cada busca ou troca de página
+        self._mensagem_vazia = None
 
     def _montar_rodape(self):
         rodape = ctk.CTkFrame(self, fg_color="transparent")
@@ -336,44 +340,28 @@ class TelaRelatorios(ctk.CTkFrame):
         inicio = self.pagina * por_pagina
         visiveis = self.filtradas[inicio:inicio + por_pagina]
 
-        for widget in self.area.winfo_children():
-            widget.destroy()
         tipo = self.tipo.get()
         com_acoes = tipo in COM_ACOES
-        total_colunas = len(self.colunas) + (1 if com_acoes else 0)
-        ancoras = {"w": "w", "center": "center", "e": "e"}
-        for posicao, (titulo, peso, alinhamento) in enumerate(self.colunas):
-            self.area.columnconfigure(posicao, weight=peso)
-            ctk.CTkLabel(self.area, text=titulo.upper(), font=("Arial", 11, "bold"),
-                         text_color=COR_CABECALHO, anchor=ancoras[alinhamento]).grid(
-                row=0, column=posicao, sticky="ew", padx=8, pady=(8, 8))
-        if com_acoes:
-            self.area.columnconfigure(len(self.colunas), weight=0)
-            ctk.CTkLabel(self.area, text="AÇÕES", font=("Arial", 11, "bold"),
-                         text_color=COR_CABECALHO).grid(row=0, column=len(self.colunas), padx=8, pady=(8, 8))
-        self._divisoria(1, total_colunas)
+        layout = (tipo, tuple(c[0] for c in self.colunas))
+        if layout != self._layout:  # mudou o tipo de relatório: monta cabeçalho e linhas de novo
+            self._montar_cabecalho_da_lista(com_acoes)
+            self._layout = layout
 
-        for numero, linha in enumerate(visiveis):
-            linha_grade = 2 + numero * 2
-            for posicao, celula in enumerate(linha["celulas"]):
-                ctk.CTkLabel(
-                    self.area, text=str(celula), anchor=ancoras[self.colunas[posicao][2]],
-                    justify="left", font=("Arial", 13, "bold" if posicao == 0 else "normal"),
-                    text_color=linha["cores"].get(posicao, ("#1a1a1a", "#f2f2f2")),
-                ).grid(row=linha_grade, column=posicao, sticky="ew", padx=8, pady=11)
-            if com_acoes:
-                acoes = ctk.CTkFrame(self.area, fg_color="transparent")
-                acoes.grid(row=linha_grade, column=len(self.colunas), padx=8)
-                ctk.CTkButton(acoes, text="PDF", width=52, height=30,
-                              command=lambda i=linha["id"]: self._pdf_da_linha(i)).pack(side="left", padx=(0, 6))
-                ctk.CTkButton(acoes, text="Ver", width=52, height=30, fg_color="transparent", border_width=1,
-                              text_color=("#1a1a1a", "#f2f2f2"),
-                              command=lambda i=linha["id"]: self._ver_linha(i)).pack(side="left")
-            self._divisoria(linha_grade + 1, total_colunas)
-
-        if not self.filtradas:
-            ctk.CTkLabel(self.area, text="Nenhum registro encontrado.", text_color="gray").grid(
-                row=2, column=0, columnspan=total_colunas, pady=30)
+        # Só cria linhas que ainda faltam; as que já existem são reaproveitadas
+        while len(self._pool) < len(visiveis):
+            self._pool.append(self._criar_linha(len(self._pool), com_acoes))
+        for numero, linha_widgets in enumerate(self._pool):
+            if numero < len(visiveis):
+                self._preencher_linha(linha_widgets, visiveis[numero])
+                for widget in linha_widgets["todos"]:
+                    widget.grid()
+            else:
+                for widget in linha_widgets["todos"]:
+                    widget.grid_remove()
+        if self.filtradas:
+            self._mensagem_vazia.grid_remove()
+        else:
+            self._mensagem_vazia.grid()
 
         complemento = f"  ·  {len(self.filtradas)} na busca" if len(self.filtradas) != len(self.linhas) else ""
         self.resumo.configure(text=self.resumo_base + complemento)
@@ -383,9 +371,66 @@ class TelaRelatorios(ctk.CTkFrame):
         self.botao_anterior.configure(state="normal" if self.pagina > 0 else "disabled")
         self.botao_proxima.configure(state="normal" if self.pagina < paginas - 1 else "disabled")
 
+    def _montar_cabecalho_da_lista(self, com_acoes):
+        for widget in self.area.winfo_children():
+            widget.destroy()
+        self._pool = []
+        total_colunas = len(self.colunas) + (1 if com_acoes else 0)
+        for posicao, (titulo, peso, alinhamento) in enumerate(self.colunas):
+            self.area.columnconfigure(posicao, weight=peso)
+            ctk.CTkLabel(self.area, text=titulo.upper(), font=("Arial", 11, "bold"),
+                         text_color=COR_CABECALHO, anchor=ANCORAS[alinhamento]).grid(
+                row=0, column=posicao, sticky="ew", padx=8, pady=(8, 8))
+        if com_acoes:
+            self.area.columnconfigure(len(self.colunas), weight=0)
+            ctk.CTkLabel(self.area, text="AÇÕES", font=("Arial", 11, "bold"),
+                         text_color=COR_CABECALHO).grid(row=0, column=len(self.colunas), padx=8, pady=(8, 8))
+        self._divisoria(1, total_colunas)
+        self._mensagem_vazia = ctk.CTkLabel(self.area, text="Nenhum registro encontrado.", text_color="gray")
+        self._mensagem_vazia.grid(row=2, column=0, columnspan=total_colunas, pady=30)
+        self._mensagem_vazia.grid_remove()
+
+    def _criar_linha(self, numero, com_acoes):
+        """Cria os componentes de uma linha da lista. Eles serão reaproveitados."""
+        linha_grade = 3 + numero * 2  # a linha 2 é da mensagem de lista vazia
+        celulas = []
+        for posicao in range(len(self.colunas)):
+            rotulo = ctk.CTkLabel(
+                self.area, text="", anchor=ANCORAS[self.colunas[posicao][2]], justify="left",
+                font=("Arial", 13, "bold" if posicao == 0 else "normal"))
+            rotulo.grid(row=linha_grade, column=posicao, sticky="ew", padx=8, pady=11)
+            celulas.append(rotulo)
+        todos = list(celulas)
+        botao_pdf = botao_ver = None
+        if com_acoes:
+            acoes = ctk.CTkFrame(self.area, fg_color="transparent")
+            acoes.grid(row=linha_grade, column=len(self.colunas), padx=8)
+            botao_pdf = ctk.CTkButton(acoes, text="PDF", width=52, height=30)
+            botao_pdf.pack(side="left", padx=(0, 6))
+            botao_ver = ctk.CTkButton(acoes, text="Ver", width=52, height=30, fg_color="transparent",
+                                      border_width=1, text_color=("#1a1a1a", "#f2f2f2"))
+            botao_ver.pack(side="left")
+            todos.append(acoes)
+        divisoria = self._divisoria(linha_grade + 1, len(self.colunas) + (1 if com_acoes else 0))
+        todos.append(divisoria)
+        return {"celulas": celulas, "pdf": botao_pdf, "ver": botao_ver, "todos": todos}
+
+    @staticmethod
+    def _cor_da_celula(linha, posicao):
+        return linha["cores"].get(posicao, ("#1a1a1a", "#f2f2f2"))
+
+    def _preencher_linha(self, widgets, linha):
+        for posicao, (rotulo, celula) in enumerate(zip(widgets["celulas"], linha["celulas"])):
+            rotulo.configure(text=str(celula), text_color=self._cor_da_celula(linha, posicao))
+        if widgets["pdf"] is not None:
+            identificador = linha["id"]
+            widgets["pdf"].configure(command=lambda i=identificador: self._pdf_da_linha(i))
+            widgets["ver"].configure(command=lambda i=identificador: self._ver_linha(i))
+
     def _divisoria(self, linha, colunas):
-        ctk.CTkFrame(self.area, height=1, fg_color=COR_LINHA, corner_radius=0).grid(
-            row=linha, column=0, columnspan=colunas, sticky="ew")
+        divisoria = ctk.CTkFrame(self.area, height=1, fg_color=COR_LINHA, corner_radius=0)
+        divisoria.grid(row=linha, column=0, columnspan=colunas, sticky="ew")
+        return divisoria
 
     # ---------- Montagem dos documentos ----------
     def _empresa(self):
