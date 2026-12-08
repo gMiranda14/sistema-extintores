@@ -1,30 +1,61 @@
 import ctypes
+import sys
+from contextlib import contextmanager
 from pathlib import Path
 from tkinter import messagebox
 
 import customtkinter as ctk
-from banco.conexao import criar_tabelas
+from banco.conexao import assinatura, criar_tabelas
 from regras import backup, preferencias
 from telas import estilo
 from telas.tela_backup import TelaBackup
 from telas.tela_clientes import TelaClientes
 from telas.tela_equipamentos import TelaEquipamentos
 from telas.tela_login import JanelaAlterarSenha, JanelaLogin
-from telas.tela_pagamentos import TelaPagamentos
-from telas.tela_vencimentos import TelaVencimentos
 from telas.tela_os import TelaOrdens
+from telas.tela_pagamentos import TelaPagamentos
 from telas.tela_relatorios import TelaRelatorios
+from telas.tela_vencimentos import TelaVencimentos
 
 COR_ATIVA = "#1f6aa5"
 TEXTO_MENU = ("#1a1a1a", "#DCE4EE")  # (modo claro, modo escuro)
 HOVER_MENU = ("#cfe0f3", "#2d4f6e")
 ICONE = Path(__file__).parent / "assets" / "logo.ico"
 
+ORDEM_DAS_TELAS = [
+    "Vencimentos", "Clientes", "Pedidos (OS)", "Equipamentos", "Pagamentos", "Relatórios", "Backup",
+]
+# Telas que não dependem só do banco (olham pastas e cópias de segurança): sempre recarregam
+SEMPRE_ATUALIZAR = {"Backup"}
+
+# No Windows, segura o desenho da janela durante a troca de tela e solta tudo de uma vez, para
+# a tela nova não aparecer sendo pintada aos pedaços. Se algo ficar estranho, mude para False.
+TRAVAR_REPINTURA = True
+
 # Faz a barra de tarefas mostrar o ícone do sistema, e não o do Python
 try:
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("sistema.extintores.app")
 except Exception:
     pass
+
+
+@contextmanager
+def _sem_repintar(janela):
+    """Enquanto o bloco roda, o Windows não desenha a janela; ao terminar, desenha tudo junto."""
+    travou = False
+    if TRAVAR_REPINTURA and sys.platform == "win32":
+        try:
+            travou = bool(ctypes.windll.user32.LockWindowUpdate(janela.winfo_id()))
+        except Exception:
+            travou = False
+    try:
+        yield
+    finally:
+        if travou:
+            try:
+                ctypes.windll.user32.LockWindowUpdate(0)
+            except Exception:
+                pass
 
 
 class Aplicativo(ctk.CTk):
@@ -39,6 +70,11 @@ class Aplicativo(ctk.CTk):
         self.usuario = None
         self.interface_pronta = False
         self.tela_cheia = False
+        self.telas = {}
+        self.assinaturas = {}  # como estava o banco quando cada tela foi carregada
+        self.atual = None  # nome da tela que está aparecendo
+        self.destacado = None  # botão do menu que está em destaque
+        self.bind("<F5>", self._recarregar_tela)
         self.bind("<F11>", self._alternar_tela_cheia)
         self.bind("<Escape>", self._sair_da_tela_cheia)
         self.after(100, self._pedir_login)
@@ -117,18 +153,19 @@ class Aplicativo(ctk.CTk):
         self.area.columnconfigure(0, weight=1)
         self.area.rowconfigure(0, weight=1)
 
-        self.telas = {
-            "Vencimentos": TelaVencimentos(self.area),
-            "Clientes": TelaClientes(self.area),
-            "Pedidos (OS)": TelaOrdens(self.area),
-            "Equipamentos": TelaEquipamentos(self.area),
-            "Pagamentos": TelaPagamentos(self.area),
-            "Relatórios": TelaRelatorios(self.area, lambda: self.usuario["nome"]),
-            "Backup": TelaBackup(self.area),
+        # As telas só são montadas quando precisam: a primeira aparece logo, e as outras
+        # são preparadas em segundo plano, uma de cada vez, enquanto você já usa o sistema.
+        self.fabricas = {
+            "Vencimentos": lambda: TelaVencimentos(self.area),
+            "Clientes": lambda: TelaClientes(self.area),
+            "Pedidos (OS)": lambda: TelaOrdens(self.area),
+            "Equipamentos": lambda: TelaEquipamentos(self.area),
+            "Pagamentos": lambda: TelaPagamentos(self.area),
+            "Relatórios": lambda: TelaRelatorios(self.area, lambda: self.usuario["nome"]),
+            "Backup": lambda: TelaBackup(self.area),
         }
         self.botoes = {}
-        for nome, tela in self.telas.items():
-            tela.grid(row=0, column=0, sticky="nsew")
+        for nome in ORDEM_DAS_TELAS:
             botao = ctk.CTkButton(
                 menu, text=nome, anchor="w", width=150,
                 fg_color="transparent", hover_color=HOVER_MENU, text_color=TEXTO_MENU,
@@ -136,20 +173,57 @@ class Aplicativo(ctk.CTk):
             )
             botao.pack(padx=15, pady=4)
             self.botoes[nome] = botao
+        self.after(500, self._pre_carregar)
 
-        estilo.aplicar_estilo_tabelas(self)
+    def _obter_tela(self, nome):
+        """Devolve a tela, montando-a se for a primeira vez."""
+        if nome not in self.telas:
+            tela = self.fabricas[nome]()
+            tela.grid(row=0, column=0, sticky="nsew")
+            tela.lower()  # nasce por baixo: a tela que você está vendo continua à frente
+            self.telas[nome] = tela
+            estilo.aplicar_estilo_tabelas(self)
+            tela.update_idletasks()  # calcula o layout agora, com a tela ainda escondida
+        return self.telas[nome]
+
+    def _pre_carregar(self):
+        """Monta, uma por vez, as telas que ainda não foram abertas."""
+        for nome in ORDEM_DAS_TELAS:
+            if nome not in self.telas:
+                self._obter_tela(nome)
+                self.after(150, self._pre_carregar)
+                return
+
+    def _recarregar_tela(self, evento=None):
+        """F5: obriga a tela atual a ler tudo de novo."""
+        if self.atual:
+            self.assinaturas.pop(self.atual, None)
+            self.mostrar(self.atual)
+        return "break"
+
+    def _marcar_menu(self, nome):
+        """Destaca o botão da tela atual. Só mexe nos dois botões que mudam."""
+        if self.destacado == nome:
+            return
+        if self.destacado in self.botoes:
+            self.botoes[self.destacado].configure(fg_color="transparent", text_color=TEXTO_MENU)
+        self.botoes[nome].configure(fg_color=COR_ATIVA, text_color="white")
+        self.destacado = nome
 
     def mostrar(self, nome):
-        for n, botao in self.botoes.items():
-            ativo = n == nome
-            botao.configure(
-                fg_color=COR_ATIVA if ativo else "transparent",
-                text_color="white" if ativo else TEXTO_MENU,
-            )
-        tela = self.telas[nome]
-        tela.tkraise()
-        if hasattr(tela, "atualizar"):
-            tela.atualizar()
+        self.atual = nome
+        tela = self._obter_tela(nome)
+        # Só lê tudo de novo se o banco mudou desde a última vez (ou se o dia virou)
+        estado = assinatura()
+        if nome in SEMPRE_ATUALIZAR or self.assinaturas.get(nome) != estado:
+            if hasattr(tela, "atualizar"):
+                tela.atualizar()
+            self.assinaturas[nome] = estado
+        # A troca em si acontece de uma vez só, sem a tela nova ser desenhada aos pedaços
+        with _sem_repintar(self):
+            self._marcar_menu(nome)
+            tela.tkraise()
+            self.update_idletasks()
 
     def _ao_fechar(self):
         try:
@@ -168,6 +242,7 @@ class Aplicativo(ctk.CTk):
 def principal():
     criar_tabelas()
     estilo.definir_modo(preferencias.obter("modo", "escuro"), salvar=False)
+    estilo.usar_barras_modernas()  # antes de criar as telas
     Aplicativo().mainloop()
 
 

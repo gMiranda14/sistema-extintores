@@ -94,3 +94,12 @@ def _acertar_cores(widget):
             widget.configure(text_color=TRADUCAO_TEXTO[atual.lower()])
     for filho in widget.winfo_children():
         _acertar_cores(filho)
+
+def usar_barras_modernas():
+    """Troca a barra de rolagem antiga (com setas) pela barra moderna do CustomTkinter,
+    a mesma da tela de Relatórios, em todas as tabelas do sistema."""
+
+    def barra(master=None, orient="vertical", command=None, **opcoes):
+        return ctk.CTkScrollbar(master, orientation=orient, command=command)
+
+    ttk.Scrollbar = barra
