@@ -46,8 +46,10 @@ class SeletorCliente(ctk.CTkFrame):
         self.entrada.bind("<FocusOut>", lambda e: self.after(200, self._fechar_sem_foco))
 
         janela = self.winfo_toplevel()
-        janela.bind("<Button-1>", self._clique_fora, add="+")
-        janela.bind("<Configure>", self._janela_mexeu, add="+")
+        self._janela_bind = janela
+        self._id_bind_clique = janela.bind("<Button-1>", self._clique_fora, add="+")
+        self._id_bind_config = janela.bind("<Configure>", self._janela_mexeu, add="+")
+        self.bind("<Destroy>", self._ao_destruir, add="+")
 
     # ---------- Interface usada pelo formulário ----------
     def carregar(self, itens):
@@ -137,6 +139,16 @@ class SeletorCliente(ctk.CTkFrame):
         self.entrada.focus_set()
 
     # ---------- Eventos ----------
+    def _ao_destruir(self, evento):
+        if evento.widget is not self:
+            return
+        try:
+            if self._janela_bind.winfo_exists():
+                self._janela_bind.unbind("<Button-1>", self._id_bind_clique)
+                self._janela_bind.unbind("<Configure>", self._id_bind_config)
+        except Exception:
+            pass
+
     def _ao_digitar(self, evento):
         if evento.keysym in ("Down", "Up", "Return", "Escape", "Tab",
                              "Left", "Right", "Home", "End",
@@ -178,16 +190,24 @@ class SeletorCliente(ctk.CTkFrame):
         return "break"
 
     def _clique_fora(self, evento):
-        if not self._popup_aberto():
+        if not self.winfo_exists() or not self._popup_aberto():
             return
-        alvo = self.winfo_containing(evento.x_root, evento.y_root)
-        if alvo is not None and str(alvo).startswith(str(self)):
-            return
+        try:
+            alvo = self.winfo_containing(evento.x_root, evento.y_root)
+            if alvo is not None and str(alvo).startswith(str(self)):
+                return
+        except Exception:
+            pass
         self._fechar()
 
     def _janela_mexeu(self, evento):
-        if evento.widget is self.winfo_toplevel():
-            self._fechar()
+        if not self.winfo_exists():
+            return
+        try:
+            if evento.widget is self.winfo_toplevel():
+                self._fechar()
+        except Exception:
+            pass
 
     def _fechar_sem_foco(self):
         try:
@@ -199,6 +219,7 @@ class SeletorCliente(ctk.CTkFrame):
         except Exception:
             pass
         self._fechar()
+
 
 class FormularioEquipamento(ctk.CTkFrame):
     """Formulário usado no cadastro novo e na janela de edição."""
