@@ -18,21 +18,18 @@ from telas.tela_relatorios import TelaRelatorios
 from telas.tela_vencimentos import TelaVencimentos
 
 COR_ATIVA = "#1f6aa5"
-TEXTO_MENU = ("#1a1a1a", "#DCE4EE")  # (modo claro, modo escuro)
+TEXTO_MENU = ("#1a1a1a", "#DCE4EE")
 HOVER_MENU = ("#cfe0f3", "#2d4f6e")
 ICONE = Path(__file__).parent / "assets" / "logo.ico"
 
 ORDEM_DAS_TELAS = [
     "Vencimentos", "Clientes", "Pedidos (OS)", "Equipamentos", "Pagamentos", "Relatórios", "Backup",
 ]
-# Telas que não dependem só do banco (olham pastas e cópias de segurança): sempre recarregam
 SEMPRE_ATUALIZAR = {"Backup"}
 
-# No Windows, segura o desenho da janela durante a troca de tela e solta tudo de uma vez, para
-# a tela nova não aparecer sendo pintada aos pedaços. Se algo ficar estranho, mude para False.
 TRAVAR_REPINTURA = True
+ESPERA_REDIMENSIONAR = 120
 
-# Faz a barra de tarefas mostrar o ícone do sistema, e não o do Python
 try:
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("sistema.extintores.app")
 except Exception:
@@ -40,12 +37,12 @@ except Exception:
 
 
 @contextmanager
-def _sem_repintar(janela):
-    """Enquanto o bloco roda, o Windows não desenha a janela; ao terminar, desenha tudo junto."""
+def _sem_repintar(widget):
+    """Congela o desenho apenas do widget alvo (ex: self.area) durante a troca."""
     travou = False
     if TRAVAR_REPINTURA and sys.platform == "win32":
         try:
-            travou = bool(ctypes.windll.user32.LockWindowUpdate(janela.winfo_id()))
+            travou = bool(ctypes.windll.user32.LockWindowUpdate(widget.winfo_id()))
         except Exception:
             travou = False
     try:
@@ -61,19 +58,26 @@ def _sem_repintar(janela):
 class Aplicativo(ctk.CTk):
     def __init__(self):
         super().__init__()
-        self.withdraw()  # a janela principal só aparece depois do login
+        self.withdraw()
         self.title("Sistema de Extintores")
         self.geometry("1150x720")
         self.protocol("WM_DELETE_WINDOW", self._ao_fechar)
         if ICONE.exists():
             self.after(250, lambda: self.iconbitmap(str(ICONE)))
+
         self.usuario = None
         self.interface_pronta = False
         self.tela_cheia = False
         self.telas = {}
-        self.assinaturas = {}  # como estava o banco quando cada tela foi carregada
-        self.atual = None  # nome da tela que está aparecendo
-        self.destacado = None  # botão do menu que está em destaque
+        self.assinaturas = {}
+        self.atual = None
+        self.visivel = None
+        self.destacado = None
+        self._tamanho = None
+        self._espera_tamanho = None
+        self._redimensionando = False
+
+        self.bind("<Configure>", self._ao_mudar_tamanho, add="+")
         self.bind("<F5>", self._recarregar_tela)
         self.bind("<F11>", self._alternar_tela_cheia)
         self.bind("<Escape>", self._sair_da_tela_cheia)
@@ -101,15 +105,14 @@ class Aplicativo(ctk.CTk):
     # ---------- Tamanho da janela ----------
     def _maximizar(self):
         try:
-            self.state("zoomed")  # Windows
+            self.state("zoomed")
         except Exception:
             try:
-                self.attributes("-zoomed", True)  # Linux
+                self.attributes("-zoomed", True)
             except Exception:
                 pass
 
     def _alternar_tela_cheia(self, evento=None):
-        """F11: alterna entre janela maximizada e tela cheia de verdade."""
         self.tela_cheia = not self.tela_cheia
         self.attributes("-fullscreen", self.tela_cheia)
         if not self.tela_cheia:
@@ -119,6 +122,33 @@ class Aplicativo(ctk.CTk):
     def _sair_da_tela_cheia(self, evento=None):
         if self.tela_cheia:
             self._alternar_tela_cheia()
+
+    def _ao_mudar_tamanho(self, evento):
+        """Esconde a área de conteúdo APENAS enquanto a borda da janela está sendo arrastada."""
+        if ESPERA_REDIMENSIONAR <= 0 or evento.widget is not self:
+            return
+        tamanho = (evento.width, evento.height)
+        if tamanho == self._tamanho:
+            return
+        self._tamanho = tamanho
+        if self.visivel is None:
+            return
+
+        if not self._redimensionando:
+            self._redimensionando = True
+            self.area.grid_remove()
+
+        if self._espera_tamanho is not None:
+            self.after_cancel(self._espera_tamanho)
+        self._espera_tamanho = self.after(ESPERA_REDIMENSIONAR, self._fim_do_redimensionamento)
+
+    def _fim_do_redimensionamento(self):
+        self._espera_tamanho = None
+        self._redimensionando = False
+        if self.visivel is not None:
+            with _sem_repintar(self.area):
+                self.area.grid()
+                self.update_idletasks()
 
     def _bloquear(self):
         self._pedir_login()
@@ -137,7 +167,6 @@ class Aplicativo(ctk.CTk):
             padx=20, pady=(20, 25)
         )
 
-        # parte de baixo do menu: usuário, alterar senha e bloquear
         ctk.CTkButton(
             menu, text="Bloquear", width=150, fg_color="gray", command=self._bloquear
         ).pack(side="bottom", padx=15, pady=(4, 15))
@@ -153,8 +182,6 @@ class Aplicativo(ctk.CTk):
         self.area.columnconfigure(0, weight=1)
         self.area.rowconfigure(0, weight=1)
 
-        # As telas só são montadas quando precisam: a primeira aparece logo, e as outras
-        # são preparadas em segundo plano, uma de cada vez, enquanto você já usa o sistema.
         self.fabricas = {
             "Vencimentos": lambda: TelaVencimentos(self.area),
             "Clientes": lambda: TelaClientes(self.area),
@@ -173,36 +200,41 @@ class Aplicativo(ctk.CTk):
             )
             botao.pack(padx=15, pady=4)
             self.botoes[nome] = botao
-        self.after(500, self._pre_carregar)
+
+        # Começa o pré-carregamento silencioso após a tela inicial estabilizar
+        self.after(300, self._pre_carregar)
 
     def _obter_tela(self, nome):
-        """Devolve a tela, montando-a se for a primeira vez."""
+        """Monta a tela uma única vez e a mantém pronta na pilha de camadas (sem grid_remove)."""
         if nome not in self.telas:
             tela = self.fabricas[nome]()
             tela.grid(row=0, column=0, sticky="nsew")
-            tela.lower()  # nasce por baixo: a tela que você está vendo continua à frente
+            tela.lower()
             self.telas[nome] = tela
             estilo.aplicar_estilo_tabelas(self)
-            tela.update_idletasks()  # calcula o layout agora, com a tela ainda escondida
+            tela.update_idletasks()
         return self.telas[nome]
 
     def _pre_carregar(self):
-        """Monta, uma por vez, as telas que ainda não foram abertas."""
+        """Pré-carrega uma tela por vez em segundo plano sem travar o usuário."""
         for nome in ORDEM_DAS_TELAS:
             if nome not in self.telas:
                 self._obter_tela(nome)
-                self.after(150, self._pre_carregar)
+                # Pré-popula os dados das telas em segundo plano para a primeira abertura ser instantânea
+                tela = self.telas[nome]
+                if hasattr(tela, "atualizar"):
+                    tela.atualizar()
+                    self.assinaturas[nome] = assinatura()
+                self.after(120, self._pre_carregar)
                 return
 
     def _recarregar_tela(self, evento=None):
-        """F5: obriga a tela atual a ler tudo de novo."""
         if self.atual:
             self.assinaturas.pop(self.atual, None)
             self.mostrar(self.atual)
         return "break"
 
     def _marcar_menu(self, nome):
-        """Destaca o botão da tela atual. Só mexe nos dois botões que mudam."""
         if self.destacado == nome:
             return
         if self.destacado in self.botoes:
@@ -210,20 +242,32 @@ class Aplicativo(ctk.CTk):
         self.botoes[nome].configure(fg_color=COR_ATIVA, text_color="white")
         self.destacado = nome
 
-    def mostrar(self, nome):
-        self.atual = nome
-        tela = self._obter_tela(nome)
-        # Só lê tudo de novo se o banco mudou desde a última vez (ou se o dia virou)
+    def _atualizar_se_necessario(self, nome, tela):
+        """Executa a leitura do banco logo após a troca visual estar concluída."""
+        if self.atual != nome:
+            return  # usuário já clicou em outra aba
         estado = assinatura()
         if nome in SEMPRE_ATUALIZAR or self.assinaturas.get(nome) != estado:
             if hasattr(tela, "atualizar"):
                 tela.atualizar()
             self.assinaturas[nome] = estado
-        # A troca em si acontece de uma vez só, sem a tela nova ser desenhada aos pedaços
-        with _sem_repintar(self):
+
+    def mostrar(self, nome):
+        if self.atual == nome and self.visivel is not None:
+            self._atualizar_se_necessario(nome, self.visivel)
+            return
+
+        self.atual = nome
+        tela = self._obter_tela(nome)
+
+        # 1. Troca visual imediata (0 recálculo de layout, apenas troca de camada Z)
+        with _sem_repintar(self.area):
             self._marcar_menu(nome)
             tela.tkraise()
-            self.update_idletasks()
+            self.visivel = tela
+
+        # 2. Atualiza dados do banco no próximo ciclo do loop, sem travar o feedback do clique
+        self.after(10, lambda: self._atualizar_se_necessario(nome, tela))
 
     def _ao_fechar(self):
         try:
@@ -242,7 +286,7 @@ class Aplicativo(ctk.CTk):
 def principal():
     criar_tabelas()
     estilo.definir_modo(preferencias.obter("modo", "escuro"), salvar=False)
-    estilo.usar_barras_modernas()  # antes de criar as telas
+    estilo.usar_barras_modernas()
     Aplicativo().mainloop()
 
 
